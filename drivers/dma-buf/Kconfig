@@ -68,4 +68,11 @@ menuconfig DMABUF_HEAPS
 
 source "drivers/dma-buf/heaps/Kconfig"
 
+config DMABUF_SYSFS_STATS
+	bool "DMA-BUF sysfs statistics"
+	depends on DMA_SHARED_BUFFER && SYSFS
+	help
+	  Size and exporter of each DMA-BUF in /sys/kernel/dmabuf/buffers, as Android reads them
+	  when its BPF iterator is not there.
+
 endmenu

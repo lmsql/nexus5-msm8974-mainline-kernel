@@ -36,6 +36,8 @@
 #define CREATE_TRACE_POINTS
 #include <trace/events/dma_buf.h>
 
+#include "dma-buf-sysfs-stats.h"
+
 /*
  * dmabuf->name must be accessed with holding dmabuf->name_lock.
  * we need to take the lock around the tracepoint call itself where
@@ -180,6 +182,7 @@ static void dma_buf_release(struct dentry *dentry)
 	 */
 	BUG_ON(dmabuf->cb_in.active || dmabuf->cb_out.active);
 
+	dma_buf_stats_teardown(dmabuf);
 	dmabuf->ops->release(dmabuf);
 
 	if (dmabuf->resv == (struct dma_resv *)&dmabuf[1])
@@ -736,6 +739,9 @@ struct dma_buf *dma_buf_export(const struct dma_buf_export_info *exp_info)
 	else
 		/* prevent &dma_buf[1] == dma_buf->resv */
 		alloc_size += 1;
+	/* room for the dma_resv in any case and the pointer of the statistics behind it */
+	if (IS_ENABLED(CONFIG_DMABUF_SYSFS_STATS))
+		alloc_size = sizeof(struct dma_buf) + sizeof(struct dma_resv) + sizeof(void *);
 	dmabuf = kzalloc(alloc_size, GFP_KERNEL);
 	if (!dmabuf) {
 		ret = -ENOMEM;
@@ -763,6 +769,10 @@ struct dma_buf *dma_buf_export(const struct dma_buf_export_info *exp_info)
 	file->private_data = dmabuf;
 	file->f_path.dentry->d_fsdata = dmabuf;
 	dmabuf->file = file;
+
+	/* a buffer without statistics is still a good buffer */
+	if (dma_buf_stats_setup(dmabuf, file))
+		pr_warn_once("dma-buf: no statistics for a buffer\n");
 
 	__dma_buf_list_add(dmabuf);
 
@@ -1862,6 +1872,9 @@ static int __init dma_buf_init(void)
 	dma_buf_mnt = kern_mount(&dma_buf_fs_type);
 	if (IS_ERR(dma_buf_mnt))
 		return PTR_ERR(dma_buf_mnt);
+
+	if (dma_buf_init_sysfs_statistics())
+		pr_warn("dma-buf: no statistics in sysfs\n");
 
 	dma_buf_init_debugfs();
 	return 0;
