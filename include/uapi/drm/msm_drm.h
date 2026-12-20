@@ -575,6 +575,8 @@ struct drm_msm_perfcntr_config {
 #define N5_ROT_90	1
 #define N5_ROT_FLIP_LR	2
 #define N5_ROT_FLIP_UD	4
+#define N5_ROT_ASYNC	0x100	/* start and return; the next call (or N5_ROT_WAIT) waits for it */
+#define N5_ROT_WAIT	0x200	/* only wait for the picture on its way */
 struct drm_msm_n5_rot {
 	__u32 src_fb, dst_fb;
 	__u32 sx, sy, sw, sh;

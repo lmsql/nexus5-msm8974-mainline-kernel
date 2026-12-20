@@ -59,6 +59,35 @@ static void n5_irq(struct mdp_irq *irq, uint32_t status)
 	complete(&n5_done);
 }
 
+/* a picture on its way (N5_ROT_ASYNC): the buffers stay pinned and the clocks on until it is finished */
+static struct {
+	struct mdp5_kms *k;
+	struct drm_framebuffer *src, *dst;
+	struct mdp_irq irq;
+	bool busy;
+} n5_now;
+
+static int n5_finish(struct drm_device *dev)	/* n5_lock held */
+{
+	long left;
+
+	if (!n5_now.busy)
+		return 0;
+	left = wait_for_completion_timeout(&n5_done, msecs_to_jiffies(100));
+	mdp_irq_unregister(&n5_now.k->base, &n5_now.irq);
+	pm_runtime_put_sync(&n5_now.k->pdev->dev);
+	msm_framebuffer_cleanup(n5_now.dst, false);
+	msm_framebuffer_cleanup(n5_now.src, false);
+	drm_framebuffer_put(n5_now.dst);
+	drm_framebuffer_put(n5_now.src);
+	n5_now.busy = false;
+	if (!left) {
+		DRM_DEV_ERROR(dev->dev, "n5rot: no end of writeback\n");
+		return -ETIMEDOUT;
+	}
+	return 0;
+}
+
 static u32 n5_format(const struct msm_format *f, bool dst)
 {
 	u32 v = MDP5_PIPE_SRC_FORMAT_A_BPC(f->bpc_a) | MDP5_PIPE_SRC_FORMAT_R_BPC(f->bpc_r_cr) |
@@ -90,17 +119,21 @@ int mdp5_n5rot_ioctl(struct drm_device *dev, void *data, struct drm_file *file)
 	struct mdp5_kms *k;
 	struct drm_framebuffer *src, *dst;
 	const struct msm_format *sf, *df;
-	struct mdp_irq irq = { .irqmask = MDP5_IRQ_WB_0_DONE, .irq = n5_irq };
 	bool r90 = a->flags & N5_ROT_90;
 	u32 ow, oh, op;
-	long left;
 	int ret;
 
 	if (!priv->kms || !priv->kms->funcs)
 		return -ENODEV;
 	k = to_mdp5_kms(to_mdp_kms(priv->kms));
-	if (!mdp5_n5rot_there(k) || (a->flags & ~7u))
+	if (!mdp5_n5rot_there(k) || (a->flags & ~(7u | N5_ROT_ASYNC | N5_ROT_WAIT)))
 		return -EINVAL;
+	if (a->flags & N5_ROT_WAIT) {	/* only wait for the picture on its way */
+		mutex_lock(&n5_lock);
+		ret = n5_finish(dev);
+		mutex_unlock(&n5_lock);
+		return ret;
+	}
 
 	src = drm_framebuffer_lookup(dev, file, a->src_fb);
 	dst = drm_framebuffer_lookup(dev, file, a->dst_fb);
@@ -118,6 +151,7 @@ int mdp5_n5rot_ioctl(struct drm_device *dev, void *data, struct drm_file *file)
 		goto put;
 
 	mutex_lock(&n5_lock);
+	n5_finish(dev);
 	ret = msm_framebuffer_prepare(src, false);
 	if (ret)
 		goto unlock;
@@ -170,17 +204,18 @@ int mdp5_n5rot_ioctl(struct drm_device *dev, void *data, struct drm_file *file)
 	mdp5_write(k, N5_WB + WB_SW_STATUS, 0);
 
 	reinit_completion(&n5_done);
-	mdp_irq_register(&k->base, &irq);
+	n5_now.k = k;
+	n5_now.src = src;
+	n5_now.dst = dst;
+	n5_now.irq = (struct mdp_irq){ .irqmask = MDP5_IRQ_WB_0_DONE, .irq = n5_irq };
+	n5_now.busy = true;
+	mdp_irq_register(&k->base, &n5_now.irq);
 	mdp5_write(k, REG_MDP5_CTL_FLUSH(N5_CTL), MDP5_CTL_FLUSH_DMA0 | MDP5_CTL_FLUSH_CTL | MDP5_CTL_FLUSH_WB);
 	wmb();
 	mdp5_write(k, REG_MDP5_CTL_START(N5_CTL), 1);
-	left = wait_for_completion_timeout(&n5_done, msecs_to_jiffies(100));
-	mdp_irq_unregister(&k->base, &irq);
-	ret = left ? 0 : -ETIMEDOUT;
-	if (!left)
-		DRM_DEV_ERROR(dev->dev, "n5rot: no end of writeback, op %x %ux%u\n", op, ow, oh);
-
-	pm_runtime_put_sync(&k->pdev->dev);
+	ret = a->flags & N5_ROT_ASYNC ? 0 : n5_finish(dev);	/* n5_finish lets the buffers go */
+	mutex_unlock(&n5_lock);
+	return ret;
 unprep:
 	msm_framebuffer_cleanup(dst, false);
 unprep_src:
