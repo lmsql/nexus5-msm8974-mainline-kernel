@@ -660,10 +660,22 @@ static __maybe_unused int venus_runtime_suspend(struct device *dev)
 	if (ret)
 		return ret;
 
+	/*
+	 * The handler reads registers at once. A late interrupt while the
+	 * clocks are off would hang the CPU for ever on MSM8974.
+	 */
+	if (!core->irq_off) {
+		disable_irq(core->irq);
+		core->irq_off = true;
+	}
+
 	if (pm_ops->core_power) {
 		ret = pm_ops->core_power(core, POWER_OFF);
-		if (ret)
+		if (ret) {
+			core->irq_off = false;
+			enable_irq(core->irq);
 			return ret;
+		}
 	}
 
 	ret = icc_set_bw(core->cpucfg_path, 0, 0);
@@ -681,6 +693,8 @@ err_video_path:
 err_cpucfg_path:
 	if (pm_ops->core_power)
 		pm_ops->core_power(core, POWER_ON);
+	core->irq_off = false;
+	enable_irq(core->irq);
 
 	return ret;
 }
@@ -723,6 +737,11 @@ static __maybe_unused int venus_runtime_resume(struct device *dev)
 		ret = pm_ops->core_power(core, POWER_ON);
 		if (ret)
 			return ret;
+	}
+
+	if (core->irq_off) {
+		core->irq_off = false;
+		enable_irq(core->irq);
 	}
 
 	return hfi_core_resume(core, false);

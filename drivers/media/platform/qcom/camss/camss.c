@@ -324,18 +324,17 @@ static const struct camss_subdev_resources vfe_res_8974[] = {
 			   "iface", "bus" },
 		.clock_rate = { { 0 },
 				{ 50000000, 80000000, 100000000, 160000000,
-				  177780000, 200000000, 266670000, 320000000,
-				  400000000, 400000000 },
+				  177780000, 200000000, 266670000 },	/* NORMAL: up to 266.67 MHz */
 				{ 0 },
 				{ 0 },
 				{ 0 } },
 		.reg = { "vfe0" },
 		.interrupt = { "vfe0" },
 		.vfe = {
-			.line_num = 3,
+			.line_num = 4,
 			.hw_ops = &vfe_ops_4_1,
 			.formats_rdi = &vfe_formats_rdi_8x16,
-			.formats_pix = &vfe_formats_pix_8x16
+			.formats_pix = &vfe_formats_pix_8x74
 		}
 	},
 
@@ -346,18 +345,17 @@ static const struct camss_subdev_resources vfe_res_8974[] = {
 			   "iface", "bus" },
 		.clock_rate = { { 0 },
 				{ 50000000, 80000000, 100000000, 160000000,
-				  177780000, 200000000, 266670000, 320000000,
-				  400000000, 400000000 },
+				  177780000, 200000000, 266670000 },	/* NORMAL: up to 266.67 MHz */
 				{ 0 },
 				{ 0 },
 				{ 0 } },
 		.reg = { "vfe1" },
 		.interrupt = { "vfe1" },
 		.vfe = {
-			.line_num = 3,
+			.line_num = 4,
 			.hw_ops = &vfe_ops_4_1,
 			.formats_rdi = &vfe_formats_rdi_8x16,
-			.formats_pix = &vfe_formats_pix_8x16
+			.formats_pix = &vfe_formats_pix_8x74
 		}
 	}
 };

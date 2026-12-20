@@ -110,6 +110,14 @@ static void dbs_freq_increase(struct cpufreq_policy *policy, unsigned int freq)
  * (default), then we try to increase frequency. Else, we adjust the frequency
  * proportional to load.
  */
+static bool n5_msm = true;
+module_param(n5_msm, bool, 0644);
+static unsigned int n5_optimal = 960000, n5_multi = 70, n5_down_diff = 10, n5_down_diff_multi = 3;
+module_param(n5_optimal, uint, 0644);
+module_param(n5_multi, uint, 0644);
+module_param(n5_down_diff, uint, 0644);
+module_param(n5_down_diff_multi, uint, 0644);
+
 static void od_update(struct cpufreq_policy *policy)
 {
 	struct policy_dbs_info *policy_dbs = policy->governor_data;
@@ -126,6 +134,28 @@ static void od_update(struct cpufreq_policy *policy)
 		if (policy->cur < policy->max)
 			policy_dbs->rate_mult = dbs_data->sampling_down_factor;
 		dbs_freq_increase(policy, policy->max);
+	} else if (n5_msm) {
+		/*
+		 * n5: the rules of the stock Nexus 5 kernel (msm-3.4 cpufreq_ondemand.c, GPL): the load counts against the
+		 * speed the cores run at now, not against the top speed. Above up_threshold_multi_core the speed goes to
+		 * optimal_freq first, not to the top; it goes down only below up_threshold - down_differential, to the speed
+		 * where the load would be that much. The stock phone's values: 90, 70, 10, 3, 960 MHz.
+		 */
+		unsigned int freq_next;
+
+		policy_dbs->rate_mult = 1;
+		if (load > n5_multi && policy->cur < n5_optimal) {
+			dbs_freq_increase(policy, n5_optimal);
+			return;
+		}
+		if (load >= dbs_data->up_threshold - n5_down_diff)
+			return;
+		freq_next = load * policy->cur / (dbs_data->up_threshold - n5_down_diff);
+		if (load > n5_multi - n5_down_diff_multi && freq_next < n5_optimal)
+			freq_next = n5_optimal;
+		if (freq_next < policy->min)
+			freq_next = policy->min;
+		__cpufreq_driver_target(policy, freq_next, CPUFREQ_RELATION_L);
 	} else {
 		/* Calculate the next frequency proportional to load */
 		unsigned int freq_next, min_f, max_f;

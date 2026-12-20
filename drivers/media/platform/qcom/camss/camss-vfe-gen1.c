@@ -13,6 +13,12 @@
 
 /* Max number of frame drop updates per frame */
 #define VFE_FRAME_DROP_UPDATES 2
+/*
+ * Both buffers are ready: take every picture. The old pattern (the next two of 30) had to be renewed
+ * before each picture; an interrupt that was late by one vertical blank (0.5 ms at full size) stopped
+ * the line for a whole second.
+ */
+#define VFE_FRAME_DROP_NONE 0xffffffff
 #define VFE_NEXT_SOF_MS 500
 
 int vfe_gen1_halt(struct vfe_device *vfe)
@@ -221,7 +227,7 @@ static int vfe_enable_output(struct vfe_line *line)
 		vfe_output_frame_drop(vfe, output, 1 << frame_skip);
 		break;
 	case VFE_OUTPUT_CONTINUOUS:
-		vfe_output_frame_drop(vfe, output, 3 << frame_skip);
+		vfe_output_frame_drop(vfe, output, VFE_FRAME_DROP_NONE << frame_skip);
 		break;
 	default:
 		vfe_output_frame_drop(vfe, output, 0);
@@ -243,17 +249,20 @@ static int vfe_enable_output(struct vfe_line *line)
 		vfe->ops_gen1->wm_set_subsample(vfe, output->wm_idx[0]);
 		vfe->ops_gen1->set_rdi_cid(vfe, line->id, 0);
 		vfe->ops_gen1->wm_set_ub_cfg(vfe, output->wm_idx[0],
-					    (ub_size + 1) * output->wm_idx[0], ub_size);
+					    (ub_size + 1) * (vfe->camss->res->version == CAMSS_8x74 ?
+							     line->id : output->wm_idx[0]), ub_size);
 		vfe->ops_gen1->wm_frame_based(vfe, output->wm_idx[0], 1);
 		vfe->ops_gen1->wm_enable(vfe, output->wm_idx[0], 1);
 		vfe->ops_gen1->bus_reload_wm(vfe, output->wm_idx[0]);
 	} else {
-		ub_size /= output->wm_num;
+		if (vfe->camss->res->version != CAMSS_8x74)
+			ub_size /= output->wm_num;
 		for (i = 0; i < output->wm_num; i++) {
 			vfe->ops_gen1->set_cgc_override(vfe, output->wm_idx[i], 1);
 			vfe->ops_gen1->wm_set_subsample(vfe, output->wm_idx[i]);
 			vfe->ops_gen1->wm_set_ub_cfg(vfe, output->wm_idx[i],
-						     (ub_size + 1) * output->wm_idx[i], ub_size);
+						     (ub_size + 1) * (vfe->camss->res->version == CAMSS_8x74 ?
+								      i + 1 : output->wm_idx[i]), ub_size);
 			vfe->ops_gen1->wm_line_based(vfe, output->wm_idx[i],
 						     &line->video_out.active_fmt.fmt.pix_mp, i, 1);
 			vfe->ops_gen1->wm_enable(vfe, output->wm_idx[i], 1);
@@ -424,7 +433,7 @@ static void vfe_buf_update_wm_on_next(struct vfe_device *vfe,
 {
 	switch (output->state) {
 	case VFE_OUTPUT_CONTINUOUS:
-		vfe_output_frame_drop(vfe, output, 3);
+		vfe_output_frame_drop(vfe, output, VFE_FRAME_DROP_NONE);
 		break;
 	case VFE_OUTPUT_SINGLE:
 	default:
@@ -474,7 +483,7 @@ static void vfe_buf_update_wm_on_new(struct vfe_device *vfe,
 			else
 				vfe_output_update_ping_addr(vfe, output, 0, line);
 
-			vfe_output_frame_drop(vfe, output, 3);
+			vfe_output_frame_drop(vfe, output, VFE_FRAME_DROP_NONE);
 			output->state = VFE_OUTPUT_CONTINUOUS;
 		} else {
 			vfe_buf_add_pending(output, new_buf);
@@ -588,7 +597,7 @@ static void vfe_isr_reg_update(struct vfe_device *vfe, enum vfe_line_id line_id)
 			vfe_output_frame_drop(vfe, output, 2);
 			break;
 		case VFE_OUTPUT_CONTINUOUS:
-			vfe_output_frame_drop(vfe, output, 3);
+			vfe_output_frame_drop(vfe, output, VFE_FRAME_DROP_NONE);
 			break;
 		default:
 			vfe_output_frame_drop(vfe, output, 0);

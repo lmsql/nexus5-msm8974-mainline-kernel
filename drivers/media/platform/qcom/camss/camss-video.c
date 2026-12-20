@@ -248,6 +248,45 @@ static int video_prepare_streaming(struct vb2_queue *q)
 	return ret;
 }
 
+/*
+ * Sensor, CSIPHY and CSID are shared when the raw line and the pixel path run together:
+ * the first one starts them and the last one stops them.
+ */
+static DEFINE_MUTEX(shared_lock);
+static struct { struct v4l2_subdev *sd; int count; } shared[16];
+
+static int video_s_stream(struct v4l2_subdev *sd, int on)
+{
+	int i, hole = -1, ret = 0;
+
+	mutex_lock(&shared_lock);
+	for (i = 0; i < ARRAY_SIZE(shared) && shared[i].sd != sd; i++)
+		if (!shared[i].sd && hole < 0)
+			hole = i;
+	if (i == ARRAY_SIZE(shared)) {
+		i = hole;
+		if (i < 0 || !on) {
+			ret = v4l2_subdev_call(sd, video, s_stream, on);
+			goto out;
+		}
+		shared[i].sd = sd;
+		shared[i].count = 0;
+	}
+	if (on) {
+		if (!shared[i].count)
+			ret = v4l2_subdev_call(sd, video, s_stream, 1);
+		if (!ret || ret == -ENOIOCTLCMD)
+			shared[i].count++;
+	} else if (!--shared[i].count) {
+		ret = v4l2_subdev_call(sd, video, s_stream, 0);
+	}
+	if (shared[i].count <= 0)
+		shared[i].sd = NULL;
+out:
+	mutex_unlock(&shared_lock);
+	return ret;
+}
+
 static int video_start_streaming(struct vb2_queue *q, unsigned int count)
 {
 	struct camss_video *video = vb2_get_drv_priv(q);
@@ -280,7 +319,7 @@ static int video_start_streaming(struct vb2_queue *q, unsigned int count)
 		entity = pad->entity;
 		subdev = media_entity_to_v4l2_subdev(entity);
 
-		ret = v4l2_subdev_call(subdev, video, s_stream, 1);
+		ret = video_s_stream(subdev, 1);
 		if (ret < 0 && ret != -ENOIOCTLCMD)
 			goto error;
 	}
@@ -318,7 +357,7 @@ static void video_stop_streaming(struct vb2_queue *q)
 		entity = pad->entity;
 		subdev = media_entity_to_v4l2_subdev(entity);
 
-		ret = v4l2_subdev_call(subdev, video, s_stream, 0);
+		ret = video_s_stream(subdev, 0);
 
 		if (ret && ret != -ENOIOCTLCMD) {
 			dev_err(video->camss->dev, "Video pipeline stop failed: %d\n", ret);

@@ -109,7 +109,8 @@ static int n5_unprepare(struct drm_panel *panel)
 }
 
 static const struct drm_display_mode n5_mode = {
-	.clock = 150000,
+	/* 125496 kHz = 60 Hz with these porches, as the stock phone; 150000 gave 71.7 Hz, 20 % more frames to draw */
+	.clock = 125496,
 	.hdisplay = 1080,
 	.hsync_start = 1080 + 2,
 	.hsync_end = 1080 + 2 + 2,

@@ -179,7 +179,7 @@ static const struct mdp5_cfg_hw msm8x74_config = {
 		.ib_inefficiency = 120,
 		.clk_inefficiency = 125
 	},
-	.max_clk = 320000000,
+	.max_clk = 200000000,	/* NORMAL on v2 allows 240 MHz; the stock kernel runs 200 */
 };
 
 static const struct mdp5_cfg_hw apq8084_config = {

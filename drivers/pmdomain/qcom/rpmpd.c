@@ -237,7 +237,7 @@ static struct rpmpd cx_s2b_corner = {
 	.res_type = RPMPD_SMPB,
 	.res_id = 2,
 	.key = KEY_CORNER,
-	.floor = MAX_CORNER_RPMPD_STATE,
+	.floor = 4,	/* NORMAL, as the stock hammerhead kernel holds it; n5-cpufreq asks for 6 above 1190 MHz */
 };
 
 static struct rpmpd cx_s2b_corner_ao = {
@@ -247,7 +247,7 @@ static struct rpmpd cx_s2b_corner_ao = {
 	.res_type = RPMPD_SMPB,
 	.res_id = 2,
 	.key = KEY_CORNER,
-	.floor = MAX_CORNER_RPMPD_STATE,
+	.floor = 4,	/* NORMAL, as the stock hammerhead kernel holds it; n5-cpufreq asks for 6 above 1190 MHz */
 };
 
 static struct rpmpd cx_s2b_vfc = {

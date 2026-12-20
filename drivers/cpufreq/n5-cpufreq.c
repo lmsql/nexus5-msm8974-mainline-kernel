@@ -71,7 +71,7 @@ static const struct level levels[] = {
 	{  883200, SRC_HFPLL, 46, 840000, CORNER_NOM, SRC_HFPLL, 30 },
 	{  960000, SRC_HFPLL, 50, 850000, CORNER_NOM, SRC_HFPLL, 50 },
 	{ 1036800, SRC_HFPLL, 54, 860000, CORNER_NOM, SRC_HFPLL, 54 },
-	{ 1190400, SRC_HFPLL, 62, 885000, CORNER_NOM, SRC_HFPLL, 54 },
+	{ 1190400, SRC_HFPLL, 62, 885000, CORNER_HIGH, SRC_HFPLL, 54 },
 	{ 1267200, SRC_HFPLL, 66, 895000, CORNER_HIGH, SRC_HFPLL, 66 },
 	{ 1497600, SRC_HFPLL, 78, 930000, CORNER_HIGH, SRC_HFPLL, 78 },
 	{ 1574400, SRC_HFPLL, 82, 945000, CORNER_HIGH, SRC_HFPLL, 82 },
@@ -117,10 +117,19 @@ static int set_uv(u32 uv)
 	return 0;
 }
 
+/* VDD_MEM must not be below VDD_DIG: it goes up first and comes down last. */
+#define MEM_UV(corner)	((corner) >= CORNER_HIGH ? 1050000 : 950000)
+
 static int set_corner(u32 corner)
 {
-	int ret = dev_pm_genpd_set_performance_state(n5dev, corner);
+	int ret = 0;
 
+	if (corner > cur_corner || !cur_corner)
+		ret = regulator_set_voltage(mx, MEM_UV(corner), 1050000);
+	if (!ret)
+		ret = dev_pm_genpd_set_performance_state(n5dev, corner);
+	if (!ret && corner < cur_corner)
+		ret = regulator_set_voltage(mx, MEM_UV(corner), 1050000);
 	if (ret)
 		dev_err(n5dev, "corner %u: %d\n", corner, ret);
 	else

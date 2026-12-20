@@ -174,6 +174,22 @@ static const struct camss_format_info formats_rdi_845[] = {
 	  PER_PLANE_DATA(0, 1, 1, 1, 1, 16) },
 };
 
+static const struct camss_format_info formats_pix_8x74[] = {
+	{ MEDIA_BUS_FMT_SRGGB10_1X10, 10, V4L2_PIX_FMT_NV12, 1,
+	  PER_PLANE_DATA(0, 1, 1, 2, 3, 8) },
+	{ MEDIA_BUS_FMT_SGRBG10_1X10, 10, V4L2_PIX_FMT_NV12, 1,
+	  PER_PLANE_DATA(0, 1, 1, 2, 3, 8) },
+	{ MEDIA_BUS_FMT_SBGGR10_1X10, 10, V4L2_PIX_FMT_NV12, 1,
+	  PER_PLANE_DATA(0, 1, 1, 2, 3, 8) },
+	{ MEDIA_BUS_FMT_SGBRG10_1X10, 10, V4L2_PIX_FMT_NV12, 1,
+	  PER_PLANE_DATA(0, 1, 1, 2, 3, 8) },
+};
+
+const struct camss_formats vfe_formats_pix_8x74 = {
+	.nformats = ARRAY_SIZE(formats_pix_8x74),
+	.formats = formats_pix_8x74
+};
+
 static const struct camss_format_info formats_pix_8x16[] = {
 	{ MEDIA_BUS_FMT_YUYV8_1_5X8, 8, V4L2_PIX_FMT_NV12, 1,
 	  PER_PLANE_DATA(0, 1, 1, 2, 3, 8) },
@@ -987,7 +1003,16 @@ static int vfe_set_clock_rates(struct vfe_device *vfe)
 					min_rate = tmp;
 			}
 
-			camss_add_clock_margin(&min_rate);
+			{
+				u64 need = min_rate;
+
+				camss_add_clock_margin(&min_rate);
+				/* n5: with the clocks capped at 266.67 MHz (VDD_DIG NORMAL, as the stock kernel) the full sensor
+				 * (258.6 Mpixel/s) fits only without the margin; the stock kernel runs this VFE at 266 MHz too. */
+				if (clock->nfreqs && min_rate > clock->freq[clock->nfreqs - 1] &&
+				    need <= clock->freq[clock->nfreqs - 1])
+					min_rate = clock->freq[clock->nfreqs - 1] - 1;
+			}
 			if (min_rate && min_rate < n5_vfe_min)
 				min_rate = n5_vfe_min - 1;
 
@@ -1071,9 +1096,11 @@ static int vfe_check_clock_rates(struct vfe_device *vfe)
 					min_rate = tmp;
 			}
 
-			camss_add_clock_margin(&min_rate);
-
 			rate = clk_get_rate(clock->clk);
+			/* n5: the same rule as in vfe_set_clock_rates: the margin only where the clock list has room for it */
+			if (clock->nfreqs && rate + 1000000 >= clock->freq[clock->nfreqs - 1] && rate >= min_rate)	/* the clock gives 266666666 for 266670000 */
+				continue;
+			camss_add_clock_margin(&min_rate);
 			if (rate < min_rate)
 				return -EBUSY;
 		}
@@ -1402,14 +1429,18 @@ static void vfe_try_compose(struct vfe_line *line,
 			    enum v4l2_subdev_format_whence which)
 {
 	struct v4l2_mbus_framefmt *fmt;
+	u32 max;
 
 	fmt = __vfe_get_format(line, sd_state, MSM_VFE_PAD_SINK, which);
 
-	if (rect->width > fmt->width)
-		rect->width = fmt->width;
+	/* MSM8974: tried, the luma scaler cannot enlarge (chroma can) */
+	max = 1;
 
-	if (rect->height > fmt->height)
-		rect->height = fmt->height;
+	if (rect->width > fmt->width * max)
+		rect->width = fmt->width * max;
+
+	if (rect->height > fmt->height * max)
+		rect->height = fmt->height * max;
 
 	if (fmt->width > rect->width * SCALER_RATIO_MAX)
 		rect->width = (fmt->width + SCALER_RATIO_MAX - 1) /

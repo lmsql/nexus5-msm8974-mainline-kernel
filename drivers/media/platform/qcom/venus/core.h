@@ -205,6 +205,7 @@ struct venus_core {
 	void __iomem *wrapper_tz_base;
 	void __iomem *aon_base;
 	int irq;
+	bool irq_off;	/* the clocks are off, see venus_runtime_suspend() */
 	struct clk *clks[VIDC_CLKS_NUM_MAX];
 	struct clk *vcodec_clks[VIDC_VCODEC_CLKS_NUM_MAX];
 	struct clk *vcodec0_clks[VIDC_VCODEC_CLKS_NUM_MAX];

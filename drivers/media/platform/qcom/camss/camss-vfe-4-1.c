@@ -205,6 +205,185 @@
 #define VFE_0_CGC_OVERRIDE_1			0x974
 #define VFE_0_CGC_OVERRIDE_1_IMAGE_Mx_CGC_OVERRIDE(x)	BIT(x)
 
+#define VFE_0_MODULE_CFG_DEMOSAIC		BIT(4)
+#define VFE_0_DMI_CFG				0x910
+#define VFE_0_DMI_CFG_DEFAULT			0x100
+#define VFE_0_DMI_ADDR				0x914
+#define VFE_0_DMI_DATA_LO			0x91c
+
+/*
+ * The colour blocks of the pixel path (0x400 to 0x87c, the same layout as in the vendor's GPL driver).
+ * Settings are kept here and written when the pixel path starts, or at once (shadowed, so they take
+ * effect with the next picture) while it is running. The registers must not be touched without clocks.
+ */
+#define ISP_LIN	0x37c	/* 17 registers: the corners of the black correction */
+#define ISP_LIN_LAST	0x3bc
+#define ISP_FIRST	0x400
+#define ISP_LAST	0x87c
+#define ISP_N		((ISP_LAST - ISP_LIN) / 4 + 1)
+#define ISP_LUTS	8
+#define ISP_LUT_LEN	256
+static DEFINE_SPINLOCK(isp_lock);
+static struct vfe_device *isp_vfe;
+static u32 isp_val[ISP_N];
+static DECLARE_BITMAP(isp_set, ISP_N);
+static u32 isp_module;
+static struct { u8 sel; u16 len; u32 v[ISP_LUT_LEN]; } isp_lut[ISP_LUTS];
+
+static void isp_write_lut(struct vfe_device *vfe, int n)
+{
+	int i;
+
+	writel(VFE_0_DMI_CFG_DEFAULT + isp_lut[n].sel, vfe->base + VFE_0_DMI_CFG);
+	writel(0, vfe->base + VFE_0_DMI_ADDR);
+	for (i = 0; i < isp_lut[n].len; i++)
+		writel(isp_lut[n].v[i], vfe->base + VFE_0_DMI_DATA_LO);
+	writel(VFE_0_DMI_CFG_DEFAULT, vfe->base + VFE_0_DMI_CFG);
+}
+
+static void isp_write_all(struct vfe_device *vfe)
+{
+	int i;
+
+	for_each_set_bit(i, isp_set, ISP_N)
+		writel_relaxed(isp_val[i], vfe->base + ISP_LIN + i * 4);
+	for (i = 0; i < ISP_LUTS; i++)
+		if (isp_lut[i].sel)
+			isp_write_lut(vfe, i);
+	if (isp_module)
+		writel_relaxed(isp_module, vfe->base + VFE_0_MODULE_CFG);
+}
+
+/* "offset=value ..." in hex, "clear" forgets everything; offset 18 is the list of switched-on blocks */
+static int isp_reg_set(const char *val, const struct kernel_param *kp)
+{
+	char *copy = kstrdup(val, GFP_KERNEL), *p = copy, *w;
+	unsigned long flags;
+	int ret = 0;
+
+	if (!copy)
+		return -ENOMEM;
+	spin_lock_irqsave(&isp_lock, flags);
+	while ((w = strsep(&p, " ,\n"))) {
+		unsigned int off, v;
+
+		if (!*w)
+			continue;
+		if (!strcmp(w, "clear")) {
+			bitmap_zero(isp_set, ISP_N);
+			memset(isp_lut, 0, sizeof(isp_lut));
+			isp_module = 0;
+			continue;
+		}
+		if (sscanf(w, "%x=%x", &off, &v) != 2 || off & 3 ||
+		    (off != VFE_0_MODULE_CFG && (off < ISP_LIN || off > ISP_LIN_LAST) &&
+		     (off < ISP_FIRST || off > ISP_LAST))) {
+			ret = -EINVAL;
+			break;
+		}
+		if (off == VFE_0_MODULE_CFG) {
+			isp_module = v;
+		} else {
+			isp_val[(off - ISP_LIN) / 4] = v;
+			__set_bit((off - ISP_LIN) / 4, isp_set);
+		}
+		if (isp_vfe)
+			writel_relaxed(v, isp_vfe->base + off);
+	}
+	if (isp_vfe) {
+		wmb();
+		writel(VFE_0_REG_UPDATE_line_n(VFE_LINE_PIX), isp_vfe->base + VFE_0_REG_UPDATE);
+	}
+	spin_unlock_irqrestore(&isp_lock, flags);
+	kfree(copy);
+	return ret;
+}
+
+/* what the circuit holds now, only while it runs */
+static int isp_reg_get(char *buf, const struct kernel_param *kp)
+{
+	unsigned long flags;
+	int n = 0, off;
+
+	spin_lock_irqsave(&isp_lock, flags);
+	if (isp_vfe) {
+		n += scnprintf(buf + n, PAGE_SIZE - n, "18=%x 1c=%x\n",
+			       readl(isp_vfe->base + VFE_0_MODULE_CFG), readl(isp_vfe->base + VFE_0_CORE_CFG));
+		for (off = ISP_LIN; off <= ISP_LAST; off += 4) {
+			u32 v;
+
+			if (off > ISP_LIN_LAST && off < ISP_FIRST)
+				continue;
+			v = readl(isp_vfe->base + off);
+
+			if (v)
+				n += scnprintf(buf + n, PAGE_SIZE - n, "%x=%x\n", off, v);
+		}
+	} else {
+		n = scnprintf(buf, PAGE_SIZE, "off\n");
+	}
+	spin_unlock_irqrestore(&isp_lock, flags);
+	return n;
+}
+
+static const struct kernel_param_ops isp_reg_ops = { .set = isp_reg_set, .get = isp_reg_get };
+module_param_cb(n5_isp, &isp_reg_ops, NULL, 0644);
+MODULE_PARM_DESC(n5_isp, "colour blocks of the pixel path: offset=value ... in hex");
+
+/* "table v0 v1 ..." in hex, up to 256 values */
+static int isp_lut_set(const char *val, const struct kernel_param *kp)
+{
+	char *copy = kstrdup(val, GFP_KERNEL), *p = copy, *w;
+	unsigned long flags;
+	int n, len = -1, ret = -EINVAL;
+	u32 *v = kcalloc(ISP_LUT_LEN, sizeof(*v), GFP_KERNEL);
+	unsigned int sel = 0, x;
+
+	if (!copy || !v) {
+		ret = -ENOMEM;
+		goto out;
+	}
+	while ((w = strsep(&p, " ,\n"))) {
+		if (!*w)
+			continue;
+		if (kstrtouint(w, 16, &x) || len >= ISP_LUT_LEN)
+			goto out;
+		if (len < 0)
+			sel = x;
+		else
+			v[len] = x;
+		len++;
+	}
+	if (!sel || sel > 0x15 || len <= 0)
+		goto out;
+	spin_lock_irqsave(&isp_lock, flags);
+	for (n = 0; n < ISP_LUTS && isp_lut[n].sel && isp_lut[n].sel != sel; n++)
+		;
+	if (n < ISP_LUTS) {
+		isp_lut[n].sel = sel;
+		isp_lut[n].len = len;
+		memcpy(isp_lut[n].v, v, sizeof(isp_lut[n].v));
+		if (isp_vfe)
+			isp_write_lut(isp_vfe, n);
+		ret = 0;
+	}
+	spin_unlock_irqrestore(&isp_lock, flags);
+out:
+	kfree(copy);
+	kfree(v);
+	return ret;
+}
+
+static const struct kernel_param_ops isp_lut_ops = { .set = isp_lut_set };
+module_param_cb(n5_isp_lut, &isp_lut_ops, NULL, 0200);
+MODULE_PARM_DESC(n5_isp_lut, "a table of the pixel path: number and values in hex");
+
+static bool vfe_is_bayer(u32 code)
+{
+	return code == MEDIA_BUS_FMT_SRGGB10_1X10 || code == MEDIA_BUS_FMT_SGRBG10_1X10 ||
+	       code == MEDIA_BUS_FMT_SBGGR10_1X10 || code == MEDIA_BUS_FMT_SGBRG10_1X10;
+}
+
 #define CAMIF_TIMEOUT_SLEEP_US 1000
 #define CAMIF_TIMEOUT_ALL_US 1000000
 
@@ -597,7 +776,9 @@ static void vfe_set_demux_cfg(struct vfe_device *vfe, struct vfe_line *line)
 {
 	u32 val, even_cfg, odd_cfg;
 
-	writel_relaxed(VFE_0_DEMUX_CFG_PERIOD, vfe->base + VFE_0_DEMUX_CFG);
+	/* Bayer repeats after two pixels, YUV 4:2:2 after four */
+	writel_relaxed(vfe_is_bayer(line->fmt[MSM_VFE_PAD_SINK].code) ? 1 : VFE_0_DEMUX_CFG_PERIOD,
+		       vfe->base + VFE_0_DEMUX_CFG);
 
 	val = VFE_0_DEMUX_GAIN_0_CH0_EVEN | VFE_0_DEMUX_GAIN_0_CH0_ODD;
 	writel_relaxed(val, vfe->base + VFE_0_DEMUX_GAIN_0);
@@ -622,6 +803,23 @@ static void vfe_set_demux_cfg(struct vfe_device *vfe, struct vfe_line *line)
 	case MEDIA_BUS_FMT_VYUY8_1X16:
 		even_cfg = VFE_0_DEMUX_EVEN_CFG_PATTERN_VYUY;
 		odd_cfg = VFE_0_DEMUX_ODD_CFG_PATTERN_VYUY;
+		break;
+	/* one digit a pixel, the first pixel in the lowest one: c green, a blue, 9 red */
+	case MEDIA_BUS_FMT_SRGGB10_1X10:
+		even_cfg = 0xc9;
+		odd_cfg = 0xac;
+		break;
+	case MEDIA_BUS_FMT_SGRBG10_1X10:
+		even_cfg = 0x9c;
+		odd_cfg = 0xca;
+		break;
+	case MEDIA_BUS_FMT_SBGGR10_1X10:
+		even_cfg = 0xca;
+		odd_cfg = 0x9c;
+		break;
+	case MEDIA_BUS_FMT_SGBRG10_1X10:
+		even_cfg = 0xac;
+		odd_cfg = 0xc9;
 		break;
 	}
 
@@ -775,7 +973,7 @@ static void vfe_set_cgc_override(struct vfe_device *vfe, u8 wm, u8 enable)
 
 static void vfe_set_camif_cfg(struct vfe_device *vfe, struct vfe_line *line)
 {
-	u32 val;
+	u32 val, per_pixel = 2;
 
 	switch (line->fmt[MSM_VFE_PAD_SINK].code) {
 	case MEDIA_BUS_FMT_YUYV8_1X16:
@@ -791,15 +989,30 @@ static void vfe_set_camif_cfg(struct vfe_device *vfe, struct vfe_line *line)
 	case MEDIA_BUS_FMT_VYUY8_1X16:
 		val = VFE_0_CORE_CFG_PIXEL_PATTERN_CRYCBY;
 		break;
+	case MEDIA_BUS_FMT_SRGGB10_1X10:
+		val = 0;
+		break;
+	case MEDIA_BUS_FMT_SGRBG10_1X10:
+		val = 1;
+		break;
+	case MEDIA_BUS_FMT_SBGGR10_1X10:
+		val = 2;
+		break;
+	case MEDIA_BUS_FMT_SGBRG10_1X10:
+		val = 3;
+		break;
 	}
 
 	writel_relaxed(val, vfe->base + VFE_0_CORE_CFG);
 
-	val = line->fmt[MSM_VFE_PAD_SINK].width * 2;
+	if (vfe_is_bayer(line->fmt[MSM_VFE_PAD_SINK].code))
+		per_pixel = 1;
+
+	val = line->fmt[MSM_VFE_PAD_SINK].width * per_pixel;
 	val |= line->fmt[MSM_VFE_PAD_SINK].height << 16;
 	writel_relaxed(val, vfe->base + VFE_0_CAMIF_FRAME_CFG);
 
-	val = line->fmt[MSM_VFE_PAD_SINK].width * 2 - 1;
+	val = line->fmt[MSM_VFE_PAD_SINK].width * per_pixel - 1;
 	writel_relaxed(val, vfe->base + VFE_0_CAMIF_WINDOW_WIDTH_CFG);
 
 	val = line->fmt[MSM_VFE_PAD_SINK].height - 1;
@@ -826,6 +1039,15 @@ static void vfe_set_camif_cmd(struct vfe_device *vfe, u8 enable)
 	writel_relaxed(cmd, vfe->base + VFE_0_CAMIF_CMD);
 	wmb();
 
+	if (enable) {
+		unsigned long flags;
+
+		spin_lock_irqsave(&isp_lock, flags);
+		if (isp_vfe)
+			isp_write_all(vfe);
+		spin_unlock_irqrestore(&isp_lock, flags);
+	}
+
 	if (enable)
 		cmd = VFE_0_CAMIF_CMD_ENABLE_FRAME_BOUNDARY;
 	else
@@ -840,11 +1062,21 @@ static void vfe_set_module_cfg(struct vfe_device *vfe, u8 enable)
 		  VFE_0_MODULE_CFG_CHROMA_UPSAMPLE |
 		  VFE_0_MODULE_CFG_SCALE_ENC |
 		  VFE_0_MODULE_CFG_CROP_ENC;
+	unsigned long flags;
+
+	if (vfe_is_bayer(vfe->line[VFE_LINE_PIX].fmt[MSM_VFE_PAD_SINK].code)) {
+		val &= ~VFE_0_MODULE_CFG_CHROMA_UPSAMPLE;
+		val |= VFE_0_MODULE_CFG_DEMOSAIC;
+	}
 
 	if (enable)
 		writel_relaxed(val, vfe->base + VFE_0_MODULE_CFG);
 	else
 		writel_relaxed(0x0, vfe->base + VFE_0_MODULE_CFG);
+
+	spin_lock_irqsave(&isp_lock, flags);
+	isp_vfe = enable ? vfe : NULL;
+	spin_unlock_irqrestore(&isp_lock, flags);
 }
 
 static int vfe_camif_wait_for_stop(struct vfe_device *vfe, struct device *dev)
@@ -928,8 +1160,10 @@ static irqreturn_t vfe_isr(int irq, void *dev)
 					value0 &= ~VFE_0_IRQ_MASK_0_IMAGE_MASTER_n_PING_PONG(j);
 		}
 
+	/* the write masters of the pixel path are only looked at together, above */
 	for (i = 0; i < MSM_VFE_IMAGE_MASTERS_NUM; i++)
-		if (value0 & VFE_0_IRQ_STATUS_0_IMAGE_MASTER_n_PING_PONG(i))
+		if (value0 & VFE_0_IRQ_STATUS_0_IMAGE_MASTER_n_PING_PONG(i) &&
+		    (i >= ARRAY_SIZE(vfe->wm_output_map) || vfe->wm_output_map[i] != VFE_LINE_PIX))
 			vfe->isr_ops.wm_done(vfe, i);
 
 	return IRQ_HANDLED;
