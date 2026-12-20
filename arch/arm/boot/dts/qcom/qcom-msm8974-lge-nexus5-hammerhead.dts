@@ -5,6 +5,9 @@
 #include <dt-bindings/input/input.h>
 #include <dt-bindings/leds/common.h>
 #include <dt-bindings/pinctrl/qcom,pmic-gpio.h>
+#include <dt-bindings/soc/qcom,apr.h>
+#include <dt-bindings/sound/qcom,q6afe.h>
+#include <dt-bindings/sound/qcom,q6asm.h>
 
 / {
 	model = "LG Nexus 5";
@@ -717,4 +720,212 @@
 	v3p3-supply = <&pm8941_l24>;
 
 	qcom,init-seq = /bits/ 8 <0x1 0x64>;
+};
+
+/*
+ * Audio: ADSP (Q6) over SMD, SLIMbus run by the ADSP, WCD9320 codec.
+ * After the Xperia Z2 (sirius) tree of Rob Watson; wiring from Google's
+ * msm8974-hammerhead.dtsi. The codec's supplies are the rails' usual values.
+ */
+&remoteproc_adsp {
+	smd-edge {
+		apr {
+			compatible = "qcom,apr-v2";
+			qcom,smd-channels = "apr_audio_svc";
+			qcom,domain = <APR_DOMAIN_ADSP>;
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			service@3 {
+				compatible = "qcom,q6core";
+				reg = <APR_SVC_ADSP_CORE>;
+			};
+
+			service@4 {
+				compatible = "qcom,q6afe";
+				reg = <APR_SVC_AFE>;
+
+				q6afedai: dais {
+					compatible = "qcom,q6afe-dais";
+					#address-cells = <1>;
+					#size-cells = <0>;
+					#sound-dai-cells = <1>;
+				};
+			};
+
+			service@7 {
+				compatible = "qcom,q6asm";
+				reg = <APR_SVC_ASM>;
+
+				q6asmdai: dais {
+					compatible = "qcom,q6asm-dais";
+					#address-cells = <1>;
+					#size-cells = <0>;
+					#sound-dai-cells = <1>;
+
+					dai@0 {
+						reg = <MSM_FRONTEND_DAI_MULTIMEDIA1>;
+					};
+
+					dai@1 {
+						reg = <MSM_FRONTEND_DAI_MULTIMEDIA2>;
+					};
+				};
+			};
+
+			service@8 {
+				compatible = "qcom,q6adm";
+				reg = <APR_SVC_ADM>;
+
+				q6routing: routing {
+					compatible = "qcom,q6adm-routing";
+					#sound-dai-cells = <0>;
+				};
+			};
+		};
+	};
+};
+
+&{/soc} {
+	slimbam: dma-controller@fe104000 {
+		compatible = "qcom,bam-v1.4.0";
+		reg = <0xfe104000 0x20000>;
+		interrupts = <GIC_SPI 164 IRQ_TYPE_LEVEL_HIGH>;
+		#dma-cells = <1>;
+		qcom,ee = <1>;
+		qcom,num-ees = <2>;
+		num-channels = <31>;
+		qcom,controlled-remotely;
+	};
+
+	slim_msm: slim@fe12f000 {
+		compatible = "qcom,slim-ngd-v1.5.0";
+		reg = <0xfe12f000 0x35000>;
+		interrupts = <GIC_SPI 163 IRQ_TYPE_LEVEL_HIGH>;
+		dmas = <&slimbam 3>, <&slimbam 4>;
+		dma-names = "rx", "tx";
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		ngd@1 {
+			reg = <1>;
+			#address-cells = <2>;
+			#size-cells = <0>;
+
+			wcd_ifd: ifd@0,0 {
+				compatible = "slim217,a0";
+				reg = <0 0>;
+			};
+
+			wcd9320: codec@1,0 {
+				compatible = "slim217,a0";
+				reg = <1 0>;
+
+				slim-ifc-dev = <&wcd_ifd>;
+
+				reset-gpios = <&tlmm 63 GPIO_ACTIVE_HIGH>;
+
+				clocks = <&pm8941_clk_divs 1>, <&xo_board>;
+				clock-names = "mclk", "slimbus";
+
+				pinctrl-names = "default";
+				pinctrl-0 = <&wcd_mclk_default>;
+
+				vdd-buck-supply = <&pm8941_s2>;
+				vdd-buck-sido-supply = <&pm8941_s2>;
+				vdd-tx-supply = <&pm8941_s3>;
+				vdd-rx-supply = <&pm8941_s3>;
+				vdd-io-supply = <&pm8941_l1>;
+
+				#sound-dai-cells = <1>;
+			};
+		};
+	};
+
+	sound: sound {
+		compatible = "qcom,msm8974-sndcard";
+		model = "Nexus 5";
+
+		audio-routing =
+			"AMIC1", "MIC BIAS1 External",
+			"MIC BIAS1 External", "Handset Mic",
+			"AMIC2", "MIC BIAS2 External",
+			"MIC BIAS2 External", "Headset Mic",
+			"AMIC3", "MIC BIAS3 External",
+			"MIC BIAS3 External", "Secondary Mic";
+
+		mm1-dai-link {
+			link-name = "MultiMedia1";
+
+			cpu {
+				sound-dai = <&q6asmdai MSM_FRONTEND_DAI_MULTIMEDIA1>;
+			};
+		};
+
+		mm2-dai-link {
+			link-name = "MultiMedia2";
+
+			cpu {
+				sound-dai = <&q6asmdai MSM_FRONTEND_DAI_MULTIMEDIA2>;
+			};
+		};
+
+		slim-playback-dai-link {
+			link-name = "Slimbus Playback";
+
+			cpu {
+				sound-dai = <&q6afedai SLIMBUS_0_RX>;
+			};
+
+			platform {
+				sound-dai = <&q6routing>;
+			};
+
+			codec {
+				sound-dai = <&wcd9320 0>;
+			};
+		};
+
+		slim-capture-dai-link {
+			link-name = "Slimbus Capture";
+
+			cpu {
+				sound-dai = <&q6afedai SLIMBUS_0_TX>;
+			};
+
+			platform {
+				sound-dai = <&q6routing>;
+			};
+
+			codec {
+				sound-dai = <&wcd9320 1>;
+			};
+		};
+	};
+};
+
+/* Divider 1 makes the codec's 9.6 MHz. The RPM clocks already use the names div_clk1 and div_clk2. */
+&pm8941_0 {
+	pm8941_clk_divs: clock-controller@5b00 {
+		compatible = "qcom,spmi-clkdiv";
+		reg = <0x5b00>;
+		#clock-cells = <1>;
+		qcom,num-clkdivs = <3>;
+		clocks = <&xo_board>;
+		clock-names = "xo";
+		clock-output-names = "pm8941_div_clk1", "pm8941_div_clk2",
+				     "pm8941_div_clk3";
+	};
+};
+
+&pm8941_gpios {
+	wcd_mclk_default: wcd-mclk-state {
+		pins = "gpio15";
+		function = "func1";
+		power-source = <PM8941_GPIO_S3>;
+		drive-push-pull;
+		qcom,drive-strength = <PMIC_GPIO_STRENGTH_LOW>;
+		bias-disable;
+		output-high;
+	};
 };
