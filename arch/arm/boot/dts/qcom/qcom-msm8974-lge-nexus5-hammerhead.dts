@@ -1271,3 +1271,10 @@
 	mode-bootloader = <0x77665500>;
 	mode-recovery = <0x77665502>;
 };
+
+/* the third step of the stock kernel; the RPM picks the voltage by itself (1.030 V, as measured on 6.16) */
+&gpu_opp_table {
+	opp-450000000 {
+		opp-hz = /bits/ 64 <450000000>;
+	};
+};
