@@ -187,7 +187,7 @@
 		vdd-supply = <&pm8941_l17>;
 		vddio-supply = <&pm8941_lvs1>;
 		led-max-microamp = <100000>;
-		amstaos,proximity-diodes = <0>;
+		amstaos,proximity-diodes = <1>;
 	};
 };
 
