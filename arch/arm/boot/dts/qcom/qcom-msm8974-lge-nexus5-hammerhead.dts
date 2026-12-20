@@ -1129,3 +1129,145 @@
 		qcom,hw-settle-time = <10000>;
 	};
 };
+
+/*
+ * What Android on this phone needs and the mainline file does not have. It was only in a
+ * ready-made dtb until 7.3.10 build 1 and got lost with the audio images.
+ */
+#include <dt-bindings/thermal/thermal.h>
+
+/ {
+	n5-cpufreq {
+		compatible = "lg,hammerhead-cpufreq";
+		interconnects = <&bimc BIMC_MAS_AMPSS_M0 &bimc BIMC_SLV_EBI_CH0>;
+		power-domains = <&rpmpd MSM8974_VDDCX_AO>;
+		vdd-mx-supply = <&pm8841_s1>;
+	};
+
+	gpio-keys {
+		pinctrl-0 = <&gpio_keys_pin_a &cover_pin>;
+
+		cover-switch {
+			label = "cover-switch";
+			gpios = <&tlmm 144 GPIO_ACTIVE_LOW>;
+			linux,input-type = <EV_SW>;
+			linux,code = <SW_LID>;
+			debounce-interval = <15>;
+			wakeup-source;
+		};
+	};
+
+	thermal-zones {
+		cpu0-thermal {
+			trips {
+				trip0 { temperature = <70000>; };
+				cpu_slow0: trip2 { temperature = <80000>; hysteresis = <5000>; type = "passive"; };
+			};
+			cooling-maps {
+				map0 { trip = <&cpu_alert0>; cooling-device = <&cpu0 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>; };
+				map1 { trip = <&cpu_slow0>; cooling-device = <&cpu0 13 13>; };
+			};
+		};
+		cpu1-thermal {
+			trips {
+				trip0 { temperature = <70000>; };
+				cpu_slow1: trip2 { temperature = <80000>; hysteresis = <5000>; type = "passive"; };
+			};
+			cooling-maps {
+				map0 { trip = <&cpu_alert1>; cooling-device = <&cpu0 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>; };
+				map1 { trip = <&cpu_slow1>; cooling-device = <&cpu0 13 13>; };
+			};
+		};
+		cpu2-thermal {
+			trips {
+				trip0 { temperature = <70000>; };
+				cpu_slow2: trip2 { temperature = <80000>; hysteresis = <5000>; type = "passive"; };
+			};
+			cooling-maps {
+				map0 { trip = <&cpu_alert2>; cooling-device = <&cpu0 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>; };
+				map1 { trip = <&cpu_slow2>; cooling-device = <&cpu0 13 13>; };
+			};
+		};
+		cpu3-thermal {
+			trips {
+				trip0 { temperature = <70000>; };
+				cpu_slow3: trip2 { temperature = <80000>; hysteresis = <5000>; type = "passive"; };
+			};
+			cooling-maps {
+				map0 { trip = <&cpu_alert3>; cooling-device = <&cpu0 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>; };
+				map1 { trip = <&cpu_slow3>; cooling-device = <&cpu0 13 13>; };
+			};
+		};
+		gpu-top-thermal {
+			trips {
+				gpu_slow1: gpu-slow { temperature = <70000>; hysteresis = <2000>; type = "passive"; };
+			};
+			cooling-maps {
+				map0 { trip = <&gpu_slow1>; cooling-device = <&gpu THERMAL_NO_LIMIT THERMAL_NO_LIMIT>; };
+			};
+		};
+		gpu-bottom-thermal {
+			trips {
+				gpu_slow2: gpu-slow { temperature = <70000>; hysteresis = <2000>; type = "passive"; };
+			};
+			cooling-maps {
+				map0 { trip = <&gpu_slow2>; cooling-device = <&gpu THERMAL_NO_LIMIT THERMAL_NO_LIMIT>; };
+			};
+		};
+	};
+};
+
+&cpu0 {
+	#cooling-cells = <2>;
+};
+
+&gpu {
+	#cooling-cells = <2>;
+};
+
+&reserved_memory {
+	ramoops@7ff00000 {
+		compatible = "ramoops";
+		reg = <0x7ff00000 0x100000>;
+		no-map;
+		console-size = <0x80000>;
+		record-size = <0x20000>;
+		pmsg-size = <0x20000>;
+	};
+};
+
+&tlmm {
+	cover_pin: cover-state {
+		pins = "gpio144";
+		function = "gpio";
+		bias-disable;
+	};
+};
+
+&panel {
+	compatible = "lg,hammerhead-orise";
+	enable-gpios = <&tlmm 58 GPIO_ACTIVE_HIGH>;
+	reset-gpios = <&pm8941_gpios 19 GPIO_ACTIVE_LOW>;
+};
+
+&sdhc_2 {
+	keep-power-in-suspend;
+
+	wifi@1 {
+		interrupts-extended = <&tlmm 44 IRQ_TYPE_LEVEL_HIGH>;
+		interrupt-names = "host-wake";
+	};
+};
+
+&blsp1_i2c2 {
+	synaptics@70 {
+		syna,startup-delay-ms = <100>;
+	};
+};
+
+/* a normal restart ends in the bootloader too: the kernel is only booted from RAM */
+&{/soc/sram@fe805000/reboot-mode} {
+	mode-normal = <0x77665500>;
+	mode-bootloader = <0x77665500>;
+	mode-recovery = <0x77665502>;
+};
