@@ -77,6 +77,10 @@ struct drm_gem_object *msm_gem_prime_import(struct drm_device *dev,
 		}
 	}
 
+	/* foreign buffers are not contiguous: no use without an IOMMU */
+	if (((struct msm_drm_private *)dev->dev_private)->vram.size)
+		return ERR_PTR(-EINVAL);
+
 	return drm_gem_prime_import(dev, buf);
 }
 

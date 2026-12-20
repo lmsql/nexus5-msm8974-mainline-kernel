@@ -149,9 +149,9 @@ static int n5_probe(struct mipi_dsi_device *dsi)
 	struct n5_panel *n5;
 	int ret;
 
-	n5 = devm_kzalloc(dev, sizeof(*n5), GFP_KERNEL);
-	if (!n5)
-		return -ENOMEM;
+	n5 = devm_drm_panel_alloc(dev, struct n5_panel, panel, &n5_funcs, DRM_MODE_CONNECTOR_DSI);
+	if (IS_ERR(n5))
+		return PTR_ERR(n5);
 	n5->dsi = dsi;
 	/* The bootloader left the panel running: keep it that way until the first prepare. */
 	n5->enable = devm_gpiod_get(dev, "enable", GPIOD_OUT_HIGH);
@@ -166,7 +166,6 @@ static int n5_probe(struct mipi_dsi_device *dsi)
 	dsi->format = MIPI_DSI_FMT_RGB888;
 	dsi->mode_flags = 0;
 
-	drm_panel_init(&n5->panel, dev, &n5_funcs, DRM_MODE_CONNECTOR_DSI);
 	n5->panel.prepare_prev_first = true;
 	ret = drm_panel_of_backlight(&n5->panel);
 	if (ret)

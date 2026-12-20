@@ -150,6 +150,15 @@ struct msm_drm_private {
 		struct drm_gem_lru dontneed;
 	} lru;
 
+	/** @vram: reserved block for devices without an IOMMU, size 0 if unused; mm counts pages */
+	struct {
+		unsigned long size;
+		dma_addr_t paddr;
+		void *cookie;
+		struct drm_mm mm;
+		spinlock_t lock;
+	} vram;
+
 	struct notifier_block vmap_notifier;
 	struct shrinker *shrinker;
 

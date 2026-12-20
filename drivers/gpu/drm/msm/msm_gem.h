@@ -218,6 +218,8 @@ struct msm_gem_object {
 	 */
 	struct list_head node;
 
+	struct drm_mm_node vram_node;	/* see msm_phys.c; lives as long as the pages */
+
 	struct page **pages;
 	struct sg_table *sgt;
 	void *vaddr;
@@ -499,5 +501,12 @@ static inline void msm_gem_submit_put(struct msm_gem_submit *submit)
 }
 
 void msm_submit_retire(struct msm_gem_submit *submit);
+
+int msm_init_vram(struct drm_device *dev);
+void msm_deinit_vram(struct drm_device *dev);
+struct drm_gpuvm *msm_phys_vm_create(struct drm_device *dev, const char *name);
+struct page **msm_vram_get_pages(struct drm_gem_object *obj);
+void msm_vram_put_pages(struct drm_gem_object *obj, struct page **pages);
+u64 msm_vram_addr(struct drm_gem_object *obj);
 
 #endif /* __MSM_GEM_H__ */

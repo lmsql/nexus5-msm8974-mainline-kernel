@@ -97,6 +97,7 @@ static int msm_drm_uninit(struct device *dev, const struct component_ops *gpu_op
 	else
 		component_unbind_all(dev, ddev);
 
+	msm_deinit_vram(ddev);
 	ddev->dev_private = NULL;
 	drm_dev_put(ddev);
 
@@ -149,13 +150,17 @@ static int msm_drm_init(struct device *dev, const struct drm_driver *drv,
 
 	dma_set_max_seg_size(dev, UINT_MAX);
 
+	ret = msm_init_vram(ddev);
+	if (ret)
+		goto err_put_dev;
+
 	/* Bind all our sub-components: */
 	if (gpu_ops)
 		ret = gpu_ops->bind(dev, dev, NULL);
 	else
 		ret = component_bind_all(dev, ddev);
 	if (ret)
-		goto err_put_dev;
+		goto err_vram;
 
 	ret = msm_gem_shrinker_init(ddev);
 	if (ret)
@@ -185,6 +190,8 @@ err_msm_uninit:
 
 	return ret;
 
+err_vram:
+	msm_deinit_vram(ddev);
 err_put_dev:
 	drm_dev_put(ddev);
 

@@ -105,10 +105,6 @@ out_unlock:
 static bool
 purge(struct drm_gem_object *obj, struct ww_acquire_ctx *unused)
 {
-	/* VRAM carveout buffers have no shmem backing to give back: */
-	if (to_msm_bo(obj)->vram_node)
-		return false;
-
 	if (!is_purgeable(to_msm_bo(obj)))
 		return false;
 
@@ -121,10 +117,6 @@ purge(struct drm_gem_object *obj, struct ww_acquire_ctx *unused)
 static bool
 evict(struct drm_gem_object *obj, struct ww_acquire_ctx *unused)
 {
-	/* VRAM carveout buffers have no shmem backing to give back: */
-	if (to_msm_bo(obj)->vram_node)
-		return false;
-
 	if (is_unevictable(to_msm_bo(obj)))
 		return false;
 
@@ -280,6 +272,9 @@ msm_gem_shrinker_vmap(struct notifier_block *nb, unsigned long event, void *ptr)
 int msm_gem_shrinker_init(struct drm_device *dev)
 {
 	struct msm_drm_private *priv = dev->dev_private;
+
+	if (priv->vram.size)		/* nothing to give back to the system */
+		return 0;
 
 	priv->shrinker = shrinker_alloc(0, "drm-msm_gem");
 	if (!priv->shrinker)

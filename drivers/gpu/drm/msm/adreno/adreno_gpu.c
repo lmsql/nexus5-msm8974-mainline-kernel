@@ -188,6 +188,11 @@ struct drm_gpuvm *
 adreno_create_vm(struct msm_gpu *gpu,
 		 struct platform_device *pdev)
 {
+	struct msm_drm_private *priv = gpu->dev->dev_private;
+
+	if (priv->vram.size && !device_iommu_mapped(&pdev->dev))
+		return msm_phys_vm_create(gpu->dev, "gpu_phys");
+
 	return adreno_iommu_create_vm(gpu, pdev, 0);
 }
 

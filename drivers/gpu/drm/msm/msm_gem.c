@@ -196,7 +196,9 @@ static struct page **get_pages(struct drm_gem_object *obj)
 		struct page **p;
 		size_t npages = obj->size >> PAGE_SHIFT;
 
-		p = drm_gem_get_pages(obj);
+		struct msm_drm_private *priv = dev->dev_private;
+
+		p = priv->vram.size ? msm_vram_get_pages(obj) : drm_gem_get_pages(obj);
 
 		if (IS_ERR(p)) {
 			DRM_DEV_ERROR(dev->dev, "could not get pages: %ld\n",
@@ -256,7 +258,10 @@ static void put_pages(struct drm_gem_object *obj)
 
 		update_device_mem(obj->dev->dev_private, -obj->size);
 
-		drm_gem_put_pages(obj, msm_obj->pages, true, false);
+		if (drm_mm_node_allocated(&msm_obj->vram_node))
+			msm_vram_put_pages(obj, msm_obj->pages);
+		else
+			drm_gem_put_pages(obj, msm_obj->pages, true, false);
 
 		msm_obj->pages = NULL;
 		update_lru(obj);
@@ -445,6 +450,16 @@ static struct drm_gpuva *get_vma_locked(struct drm_gem_object *obj,
 	vma = lookup_vma(obj, vm);
 
 	if (!vma) {
+		struct msm_drm_private *priv = obj->dev->dev_private;
+
+		if (priv->vram.size) {		/* address = physical address */
+			struct page **p = drm_gem_is_imported(obj) ? ERR_PTR(-EINVAL) : get_pages(obj);
+
+			if (IS_ERR(p))
+				return ERR_CAST(p);
+			range_start = msm_vram_addr(obj);
+			range_end = range_start + obj->size;
+		}
 		vma = msm_gem_vma_new(vm, obj, 0, range_start, range_end);
 	} else {
 		GEM_WARN_ON(vma->va.addr < range_start);
