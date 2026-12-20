@@ -935,6 +935,12 @@ static bool vfe_check_clock_levels(struct camss_clock *clock)
 	return false;
 }
 
+/* MSM8974: at 50 MHz the write master loses a part of every line at 3280x2464, 30 frames/s.
+ * 80 MHz was enough; 100 MHz is still in the lowest voltage step of the downstream table (up to 133 MHz). */
+static unsigned int n5_vfe_min = 100000000;
+module_param(n5_vfe_min, uint, 0644);
+MODULE_PARM_DESC(n5_vfe_min, "lowest VFE clock, Hz");
+
 /*
  * vfe_set_clock_rates - Calculate and set clock rates on VFE module
  * @vfe: VFE device
@@ -982,6 +988,8 @@ static int vfe_set_clock_rates(struct vfe_device *vfe)
 			}
 
 			camss_add_clock_margin(&min_rate);
+			if (min_rate && min_rate < n5_vfe_min)
+				min_rate = n5_vfe_min - 1;
 
 			for (j = 0; j < clock->nfreqs; j++)
 				if (min_rate < clock->freq[j])
@@ -1005,6 +1013,7 @@ static int vfe_set_clock_rates(struct vfe_device *vfe)
 				return -EINVAL;
 			}
 
+			dev_info(dev, "%s %ld Hz\n", clock->name, rate);
 			ret = clk_set_rate(clock->clk, rate);
 			if (ret < 0) {
 				dev_err(dev, "clk set rate failed: %d\n", ret);
