@@ -288,6 +288,15 @@
 				remote-endpoint = <&imx179_ep>;
 			};
 		};
+
+		port@2 {
+			reg = <2>;
+			csiphy2_ep: endpoint {
+				clock-lanes = <1>;
+				data-lanes = <0>;
+				remote-endpoint = <&mt9m114_ep>;
+			};
+		};
 	};
 };
 
@@ -335,7 +344,45 @@
 	};
 };
 
+/* Front camera. Address, pins and voltages from Google's msm8974-hammerhead-camera.dtsi. */
+&cci_i2c1 {
+	clock-frequency = <100000>;
+
+	mt9m114: camera-sensor@48 {
+		compatible = "onnn,mt9m114";
+		reg = <0x48>;
+
+		clocks = <&mmcc CAMSS_MCLK2_CLK>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&mclk2_pin_a>;
+
+		reset-gpios = <&tlmm 18 GPIO_ACTIVE_LOW>;
+		vdd-supply = <&vt_cam_vdd>;
+		vddio-supply = <&pm8941_lvs2>;
+		vaa-supply = <&pm8941_l18>;
+
+		orientation = <0>;
+		rotation = <270>;
+
+		port {
+			mt9m114_ep: endpoint {
+				bus-type = <4>;
+				link-frequencies = /bits/ 64 <384000000>;
+				remote-endpoint = <&csiphy2_ep>;
+			};
+		};
+	};
+};
+
 / {
+	vt_cam_vdd: regulator-vt-cam-vdd {
+		compatible = "regulator-fixed";
+		regulator-name = "vt-cam-vdd";
+		gpio = <&tlmm 30 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		startup-delay-us = <5000>;
+	};
+
 	cam_power: camera-power {
 		compatible = "sony,imx179-cam-power";
 		regulator-name = "imx179-cam-power";
@@ -713,6 +760,13 @@
 };
 
 &tlmm {
+	mclk2_pin_a: mclk2-pin-active {
+		pins = "gpio17";
+		function = "cam_mclk2";
+		drive-strength = <2>;
+		bias-disable;
+	};
+
 	mclk0_pin_a: mclk0-pin-active {
 		pins = "gpio15";
 		function = "cam_mclk0";
