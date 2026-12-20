@@ -2303,7 +2303,7 @@
 			clock-names = "core", "iface", "bus", "mem";
 
 			interconnects = <&mmssnoc MNOC_MAS_VIDEO_P0 &bimc BIMC_SLV_EBI_CH0>,
-					<&bimc BIMC_MAS_AMPSS_M0 &mmssnoc MNOC_SLV_VENUS_CFG>;
+					<&bimc BIMC_MAS_AMPSS_M0 &bimc BIMC_SLV_EBI_CH0>;
 			interconnect-names = "video-mem", "cpu-cfg";
 
 			memory-region = <&venus_region>;
