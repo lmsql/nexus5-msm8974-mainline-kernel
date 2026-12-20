@@ -338,7 +338,8 @@
 	dw9714: actuator@c {
 		compatible = "dongwoon,dw9714";
 		reg = <0x0c>;
-		vcc-supply = <&pm8941_l17>;
+		/* the whole module: its bus is dead without the 1.8 V switch */
+		vcc-supply = <&cam_power>;
 	};
 
 	eeprom0: eeprom@50 {
