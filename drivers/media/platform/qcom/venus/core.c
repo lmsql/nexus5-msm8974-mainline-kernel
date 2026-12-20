@@ -397,8 +397,8 @@ static int venus_reserve_iova_region(struct device *dev, struct dma_iova_state *
 	unsigned int count = 0;
 	int ret = -ENOMEM;
 
-	/* Physical addresses: nothing to keep free */
-	if (!device_iommu_mapped(dev))
+	/* ARM has its own IOMMU code, there the dma-ranges keep this region free */
+	if (!IS_ENABLED(CONFIG_IOMMU_DMA) || !device_iommu_mapped(dev))
 		return 0;
 
 	state = devm_kcalloc(dev, BITS_PER_TYPE(dma_addr_t) + 1, sizeof(*state), GFP_KERNEL);
@@ -439,6 +439,7 @@ static int venus_probe(struct platform_device *pdev)
 {
 	struct device *dev = &pdev->dev;
 	struct venus_core *core;
+	struct resource *res;
 	int ret;
 
 	core = devm_kzalloc(dev, sizeof(*core), GFP_KERNEL);
@@ -447,9 +448,14 @@ static int venus_probe(struct platform_device *pdev)
 
 	core->dev = dev;
 
-	core->base = devm_platform_ioremap_resource(pdev, 0);
-	if (IS_ERR(core->base))
-		return PTR_ERR(core->base);
+	res = platform_get_resource(pdev, IORESOURCE_MEM, 0);
+	if (!res)
+		return -EINVAL;
+
+	/* Not requested: on MSM8974 the registers of the IOMMU lie inside and have their own driver */
+	core->base = devm_ioremap(dev, res->start, resource_size(res));
+	if (!core->base)
+		return -ENOMEM;
 
 	core->video_path = devm_of_icc_get(dev, "video-mem");
 	if (IS_ERR(core->video_path))
@@ -813,8 +819,7 @@ static const struct venus_resources msm8974_res = {
 	.dma_mask = 0x80000000 - 1,
 	/*
 	 * Everything below 1 GiB belongs to the firmware and to protected content, what the driver
-	 * hands over lies above ("vidc-ns-map" of the 3.4 kernel). There is no IOMMU here, so this
-	 * holds for physical addresses: the CMA area has to be above 1 GiB.
+	 * hands over lies above ("vidc-ns-map" of the 3.4 kernel), see dma-ranges in the device tree.
 	 */
 	.cp_start = 0,
 	.cp_size = 0x40000000,
