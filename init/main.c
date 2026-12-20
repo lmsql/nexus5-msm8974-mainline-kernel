@@ -120,6 +120,7 @@
 
 #include <kunit/test.h>
 
+void __init n5_safe_early(void);
 static int kernel_init(void *);
 
 /*
@@ -1060,6 +1061,7 @@ void start_kernel(void)
 	sort_main_extable();
 	trap_init();
 	mm_core_init();
+	n5_safe_early();
 	maple_tree_init();
 	poking_init();
 	ftrace_init();
