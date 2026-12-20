@@ -74,6 +74,13 @@ struct mdp5_kms {
 };
 #define to_mdp5_kms(x) container_of(x, struct mdp5_kms, base)
 
+/* The rotator of the Nexus 5 (mdp5_n5rot.c): the writeback block in block mode */
+bool mdp5_n5rot_there(struct mdp5_kms *mdp5_kms);
+struct mdp5_cfg_hw;
+bool mdp5_n5rot_cfg(const struct mdp5_cfg_hw *c);
+struct drm_device; struct drm_file;
+int mdp5_n5rot_ioctl(struct drm_device *dev, void *data, struct drm_file *file);
+
 /* Global private object state for tracking resources that are shared across
  * multiple kms objects (planes/crtcs/etc).
  */

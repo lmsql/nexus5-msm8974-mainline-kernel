@@ -554,6 +554,7 @@ struct drm_msm_perfcntr_config {
 #define DRM_MSM_SUBMITQUEUE_QUERY      0x0C
 #define DRM_MSM_VM_BIND                0x0D
 #define DRM_MSM_PERFCNTR_CONFIG        0x0E
+#define DRM_MSM_N5_ROT                 0x3F	/* Nexus 5: turn a picture with the rotator of the display */
 
 #define DRM_IOCTL_MSM_GET_PARAM        DRM_IOWR(DRM_COMMAND_BASE + DRM_MSM_GET_PARAM, struct drm_msm_param)
 #define DRM_IOCTL_MSM_SET_PARAM        DRM_IOW (DRM_COMMAND_BASE + DRM_MSM_SET_PARAM, struct drm_msm_param)
@@ -569,6 +570,17 @@ struct drm_msm_perfcntr_config {
 #define DRM_IOCTL_MSM_SUBMITQUEUE_QUERY  DRM_IOW (DRM_COMMAND_BASE + DRM_MSM_SUBMITQUEUE_QUERY, struct drm_msm_submitqueue_query)
 #define DRM_IOCTL_MSM_VM_BIND          DRM_IOWR(DRM_COMMAND_BASE + DRM_MSM_VM_BIND, struct drm_msm_vm_bind)
 #define DRM_IOCTL_MSM_PERFCNTR_CONFIG  DRM_IOW (DRM_COMMAND_BASE + DRM_MSM_PERFCNTR_CONFIG, struct drm_msm_perfcntr_config)
+
+/* src, dst: framebuffer ids; src rectangle; flags: N5_ROT_90, FLIP_LR, FLIP_UD (applied before turning). Waits until done. */
+#define N5_ROT_90	1
+#define N5_ROT_FLIP_LR	2
+#define N5_ROT_FLIP_UD	4
+struct drm_msm_n5_rot {
+	__u32 src_fb, dst_fb;
+	__u32 sx, sy, sw, sh;
+	__u32 flags, pad;
+};
+#define DRM_IOCTL_MSM_N5_ROT DRM_IOW(DRM_COMMAND_BASE + DRM_MSM_N5_ROT, struct drm_msm_n5_rot)
 
 #if defined(__cplusplus)
 }

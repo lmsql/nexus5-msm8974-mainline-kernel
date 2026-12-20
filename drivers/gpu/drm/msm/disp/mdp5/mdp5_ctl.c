@@ -634,6 +634,8 @@ struct mdp5_ctl_manager *mdp5_ctlm_init(struct drm_device *dev,
 	ctl_mgr->dev = dev;
 	ctl_mgr->nlm = hw_cfg->lm.count;
 	ctl_mgr->nctl = ctl_cfg->count;
+	if (mdp5_n5rot_cfg(hw_cfg) && ctl_mgr->nctl > 3)	/* CTL3 and 4: the rotator */
+		ctl_mgr->nctl = 3;
 	ctl_mgr->flush_hw_mask = ctl_cfg->flush_hw_mask;
 	spin_lock_init(&ctl_mgr->pool_lock);
 

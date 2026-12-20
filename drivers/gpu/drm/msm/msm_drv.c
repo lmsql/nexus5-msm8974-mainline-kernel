@@ -802,6 +802,14 @@ static int msm_ioctl_submitqueue_close(struct drm_device *dev, void *data,
 	return msm_submitqueue_remove(file->driver_priv, id);
 }
 
+#ifdef CONFIG_DRM_MSM_MDP5
+int mdp5_n5rot_ioctl(struct drm_device *dev, void *data, struct drm_file *file);
+static int msm_ioctl_n5_rot(struct drm_device *dev, void *data, struct drm_file *file)
+{
+	return mdp5_n5rot_ioctl(dev, data, file);
+}
+#endif
+
 static const struct drm_ioctl_desc msm_ioctls[] = {
 	DRM_IOCTL_DEF_DRV(MSM_GET_PARAM,    msm_ioctl_get_param,    DRM_RENDER_ALLOW),
 	DRM_IOCTL_DEF_DRV(MSM_SET_PARAM,    msm_ioctl_set_param,    DRM_RENDER_ALLOW),
@@ -817,6 +825,9 @@ static const struct drm_ioctl_desc msm_ioctls[] = {
 	DRM_IOCTL_DEF_DRV(MSM_SUBMITQUEUE_QUERY, msm_ioctl_submitqueue_query, DRM_RENDER_ALLOW),
 	DRM_IOCTL_DEF_DRV(MSM_VM_BIND,      msm_ioctl_vm_bind,      DRM_RENDER_ALLOW),
 	DRM_IOCTL_DEF_DRV(MSM_PERFCNTR_CONFIG,   msm_ioctl_perfcntr_config,    DRM_RENDER_ALLOW),
+#ifdef CONFIG_DRM_MSM_MDP5
+	DRM_IOCTL_DEF_DRV(MSM_N5_ROT,       msm_ioctl_n5_rot,       0),
+#endif
 };
 
 static void msm_show_fdinfo(struct drm_printer *p, struct drm_file *file)

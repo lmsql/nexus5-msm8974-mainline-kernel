@@ -658,7 +658,11 @@ static int hwpipe_init(struct mdp5_kms *mdp5_kms)
 		return ret;
 
 	/* Construct DMA pipes: */
-	ret = construct_pipes(mdp5_kms, hw_cfg->pipe_dma.count, dma_planes,
+	if (mdp5_n5rot_there(mdp5_kms))	/* DMA0 is the rotator's */
+		ret = construct_pipes(mdp5_kms, hw_cfg->pipe_dma.count - 1, dma_planes + 1,
+				hw_cfg->pipe_dma.base + 1, hw_cfg->pipe_dma.caps);
+	else
+		ret = construct_pipes(mdp5_kms, hw_cfg->pipe_dma.count, dma_planes,
 			hw_cfg->pipe_dma.base, hw_cfg->pipe_dma.caps);
 	if (ret)
 		return ret;
