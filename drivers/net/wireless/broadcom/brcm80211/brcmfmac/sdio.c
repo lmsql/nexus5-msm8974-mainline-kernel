@@ -3599,6 +3599,23 @@ static size_t brcmf_sdio_bus_get_ramsize(struct device *dev)
 	return bus->ci->ramsize - bus->ci->srsize;
 }
 
+static int brcmf_sdio_bus_ramrw(struct device *dev, bool write, u32 addr, void *data, uint len)
+{
+	struct brcmf_bus *bus_if = dev_get_drvdata(dev);
+	struct brcmf_sdio_dev *sdiodev = bus_if->bus_priv.sdio;
+	struct brcmf_sdio *bus = sdiodev->bus;
+	int err = -EIO;
+
+	sdio_claim_host(sdiodev->func1);
+	if (sdiodev->state == BRCMF_SDIOD_DATA) {
+		err = brcmf_sdio_bus_sleep(bus, false, false);
+		if (!err)
+			err = brcmf_sdiod_ramrw(sdiodev, write, addr, data, len);
+	}
+	sdio_release_host(sdiodev->func1);
+	return err;
+}
+
 static int brcmf_sdio_bus_get_memdump(struct device *dev, void *data,
 				      size_t mem_size)
 {
@@ -4197,6 +4214,7 @@ static const struct brcmf_bus_ops brcmf_sdio_bus_ops = {
 	.wowl_config = brcmf_sdio_wowl_config,
 	.get_ramsize = brcmf_sdio_bus_get_ramsize,
 	.get_memdump = brcmf_sdio_bus_get_memdump,
+	.ramrw = brcmf_sdio_bus_ramrw,
 	.get_blob = brcmf_sdio_get_blob,
 	.debugfs_create = brcmf_sdio_debugfs_create,
 	.reset = brcmf_sdio_bus_reset,

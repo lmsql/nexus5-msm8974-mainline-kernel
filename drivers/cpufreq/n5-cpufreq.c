@@ -1,0 +1,540 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * CPU frequency and voltage for the LG Nexus 5 (MSM8974 v2.2, speed bin 1, PVS bin 1).
+ *
+ * Off by default: the driver only prints the clock and voltage registers until
+ * "echo 1 > /sys/module/n5_cpufreq/parameters/enable" (or n5_cpufreq.enable=1).
+ *
+ * Sequence, dividers and voltages: Google's kernel for hammerhead, acpuclock-8974.c,
+ * acpuclock-krait.c, krait-regulator.c and spm-v2.c. All four cores share one rail
+ * (the block head switches are on), so they share one policy as well.
+ * The L2 cache follows as in the stock kernel when the parameter l2 is 1, else it runs at
+ * 729.6 MHz as the bootloader left it.
+ */
+#include <linux/cpu.h>
+#include <linux/cpufreq.h>
+#include <linux/cpuhotplug.h>
+#include <linux/delay.h>
+#include <linux/io.h>
+#include <linux/interconnect.h>
+#include <linux/iopoll.h>
+#include <linux/module.h>
+#include <linux/mutex.h>
+#include <linux/of.h>
+#include <linux/platform_device.h>
+#include <linux/pm_domain.h>
+#include <linux/pm_runtime.h>
+#include <linux/regulator/consumer.h>
+#include <asm/krait-l2-accessors.h>
+
+#define NCPU		4
+#define FUSE0		0x40209649	/* speed bin 1, PVS bin 1 */
+#define FUSE1_PVS_OK	BIT(21)
+
+/* HFPLL */
+#define PLL_MODE	0x00
+#define PLL_L		0x04
+#define PLL_M		0x08
+#define PLL_N		0x0c
+#define PLL_USER	0x10
+#define PLL_CONFIG	0x14
+#define PLL_STATUS	0x1c
+#define USER_VCO_HIGH	BIT(20)
+#define LOW_VCO_L_MAX	65
+
+/* L2 SAW, version 2.1 */
+#define SAW_ID		0x04
+#define SAW_PMIC_STS	0x14
+#define SAW_RST		0x18
+#define SAW_VCTL	0x1c
+
+/* primary mux */
+#define SRC_SEC		0
+#define SRC_HFPLL	1
+#define SRC_HFPLL_DIV2	2
+/* secondary mux: 2 = PLL_0, 300 MHz */
+#define SEC_PLL0	2
+
+#define CORNER_NOM	4
+#define CORNER_HIGH	6
+
+struct level {
+	u32 khz, sel, l, uv, corner, l2_sel, l2_l;
+};
+
+/* Google's acpu_freq_tbl_2p3g_pvs1, the entries it uses, with their L2 step. */
+static const struct level levels[] = {
+	{  300000, SRC_SEC, 0, 800000, CORNER_NOM, SRC_SEC, 0 },
+	{  422400, SRC_HFPLL_DIV2, 44, 800000, CORNER_NOM, SRC_HFPLL_DIV2, 44 },
+	{  652800, SRC_HFPLL, 34, 810000, CORNER_NOM, SRC_HFPLL_DIV2, 52 },
+	{  729600, SRC_HFPLL, 38, 820000, CORNER_NOM, SRC_HFPLL, 30 },
+	{  883200, SRC_HFPLL, 46, 840000, CORNER_NOM, SRC_HFPLL, 30 },
+	{  960000, SRC_HFPLL, 50, 850000, CORNER_NOM, SRC_HFPLL, 50 },
+	{ 1036800, SRC_HFPLL, 54, 860000, CORNER_NOM, SRC_HFPLL, 54 },
+	{ 1190400, SRC_HFPLL, 62, 885000, CORNER_NOM, SRC_HFPLL, 54 },
+	{ 1267200, SRC_HFPLL, 66, 895000, CORNER_HIGH, SRC_HFPLL, 66 },
+	{ 1497600, SRC_HFPLL, 78, 930000, CORNER_HIGH, SRC_HFPLL, 78 },
+	{ 1574400, SRC_HFPLL, 82, 945000, CORNER_HIGH, SRC_HFPLL, 82 },
+	{ 1728000, SRC_HFPLL, 90, 975000, CORNER_HIGH, SRC_HFPLL, 86 },
+	{ 1958400, SRC_HFPLL, 102, 1020000, CORNER_HIGH, SRC_HFPLL, 90 },
+	{ 2265600, SRC_HFPLL, 118, 1075000, CORNER_HIGH, SRC_HFPLL, 90 },
+};
+#define MAX_UV	1075000
+
+static struct cpufreq_frequency_table table[ARRAY_SIZE(levels) + 1];
+static const u32 pll_phys[NCPU + 1] = { 0xf908a000, 0xf909a000, 0xf90aa000, 0xf90ba000, 0xf9016000 };
+static const u32 acc_phys[NCPU] = { 0xf9088000, 0xf9098000, 0xf90a8000, 0xf90b8000 };
+static const u32 cpmr[NCPU + 1] = { 0x4501, 0x5501, 0x6501, 0x7501, 0x0500 };
+static void __iomem *pll[NCPU + 1], *acc[NCPU], *saw;
+
+static DEFINE_MUTEX(lock);
+static struct device *n5dev;
+static struct regulator *mx;
+static int cur = -1;		/* index in levels[], -1 = as the bootloader left it */
+static u32 cur_uv, cur_corner;
+static bool failed, chip_ok;
+static enum cpuhp_state hp_state;
+
+static int set_uv(u32 uv)
+{
+	u32 sel = DIV_ROUND_UP(uv, 5000), v, sts;
+
+	if (uv > MAX_UV || uv < 800000)
+		return -EINVAL;
+	writel_relaxed(1, saw + SAW_RST);
+	v = readl_relaxed(saw + SAW_VCTL);
+	v = (v & ~0x700ff) | sel;
+	writel_relaxed(v, saw + SAW_VCTL);
+	mb();
+	if (readl_poll_timeout_atomic(saw + SAW_PMIC_STS, sts, (sts & 0xff) == sel, 1, 100)) {
+		dev_err(n5dev, "voltage: asked for %#x, status %#x\n", sel, sts);
+		return -EIO;
+	}
+	/* 1.25 mV/us in the stock kernel; wait for more than that when it rises */
+	if (uv > cur_uv)
+		udelay((uv - cur_uv) / 1000 + 20);
+	cur_uv = uv;
+	return 0;
+}
+
+static int set_corner(u32 corner)
+{
+	int ret = dev_pm_genpd_set_performance_state(n5dev, corner);
+
+	if (ret)
+		dev_err(n5dev, "corner %u: %d\n", corner, ret);
+	else
+		cur_corner = corner;
+	return ret;
+}
+
+static void set_mux(int cpu, u32 mask, u32 val)
+{
+	u32 v = krait_get_l2_indirect_reg(cpmr[cpu]);
+
+	krait_set_l2_indirect_reg(cpmr[cpu], (v & ~mask) | val);
+	mb();
+	udelay(1);
+}
+
+/*
+ * Memory speed for a level: Google's bw_level_tbl_v2 by the L2 step, MB/s, 8 of them are 1 MHz.
+ * The last step asks for 7448 there; the memory of this phone ends at 800 MHz.
+ */
+static struct icc_path *ddr;
+static u32 cur_bw;
+static bool asleep;
+
+static u32 level_bw(const struct level *lv)
+{
+	if (lv->l2_sel == SRC_SEC)
+		return 600;
+	if (lv->l2_sel == SRC_HFPLL_DIV2)
+		return lv->l2_l <= 44 ? 1200 : 1600;
+	return lv->l2_l <= 42 ? 2456 : lv->l2_l <= 54 ? 3680 : lv->l2_l <= 78 ? 4912 : 6400;
+}
+
+static void bw_vote(u32 mbps)
+{
+	int ret;
+
+	if (!ddr || mbps == cur_bw)
+		return;
+	ret = icc_set_bw(ddr, 0, MBps_to_icc(mbps));
+	if (ret)
+		dev_warn_ratelimited(n5dev, "memory %u MB/s: %d\n", mbps, ret);
+	else
+		cur_bw = mbps;
+}
+
+struct req {
+	int idx, ret;
+};
+
+/* With interrupts off, for a core on that core itself. i = NCPU is the L2. */
+static int set_clock(int i, u32 sel, u32 l)
+{
+	void __iomem *p = pll[i];
+	u32 v;
+
+	/* PLL_0 (300 MHz) while the HFPLL is off */
+	set_mux(i, 0x3 << 2, SEC_PLL0 << 2);
+	set_mux(i, 0x3, SRC_SEC);
+	writel_relaxed(0, p + PLL_MODE);
+	mb();
+	if (sel == SRC_SEC)
+		return 0;
+
+	writel_relaxed(0x04d0405d, p + PLL_CONFIG);
+	writel_relaxed(0, p + PLL_M);
+	writel_relaxed(1, p + PLL_N);
+	writel_relaxed(0x8 | (l > LOW_VCO_L_MAX ? USER_VCO_HIGH : 0), p + PLL_USER);
+	writel_relaxed(l, p + PLL_L);
+	mb();
+	writel_relaxed(0x2, p + PLL_MODE);
+	mb();
+	udelay(10);
+	writel_relaxed(0x6, p + PLL_MODE);
+	mb();
+	if (readl_poll_timeout_atomic(p + PLL_STATUS, v, v & BIT(16), 1, 500)) {
+		writel_relaxed(0, p + PLL_MODE);
+		return -ETIMEDOUT;	/* stays at 300 MHz, which is safe */
+	}
+	writel_relaxed(0x7, p + PLL_MODE);
+	mb();
+	udelay(1);
+	/* HFPLL_DIV2 divides by 2 */
+	set_mux(i, 0x3 << 6, 0);
+	set_mux(i, 0x3, sel);
+	return 0;
+}
+
+static void set_core(void *data)
+{
+	struct req *r = data;
+	int ret = set_clock(smp_processor_id(), levels[r->idx].sel, levels[r->idx].l);
+
+	if (ret)
+		r->ret = ret;
+}
+
+static bool l2;
+static u32 l2_sel = SRC_HFPLL, l2_l = 38;	/* from the bootloader */
+
+/* The voltages of the CPU level cover the L2 step that belongs to it. */
+static int set_l2(const struct level *lv)
+{
+	u32 sel = l2 ? lv->l2_sel : SRC_HFPLL, l = l2 ? lv->l2_l : 38;
+	unsigned long flags;
+	int ret;
+
+	if (sel == l2_sel && l == l2_l)
+		return 0;
+	local_irq_save(flags);
+	ret = set_clock(NCPU, sel, l);
+	local_irq_restore(flags);
+	if (ret) {
+		dev_err(n5dev, "L2 at L %u failed: %d\n", l, ret);
+		l2_sel = SRC_SEC;
+		l2_l = 0;
+	} else {
+		l2_sel = sel;
+		l2_l = l;
+	}
+	return ret;
+}
+
+static int set_cores(int idx)
+{
+	struct req r = { .idx = idx };
+	int cpu, ret;
+
+	for_each_online_cpu(cpu) {
+		ret = smp_call_function_single(cpu, set_core, &r, 1);
+		if (ret || r.ret) {
+			dev_err(n5dev, "cpu%d: level %d failed (%d, %d)\n", cpu, idx, ret, r.ret);
+			return ret ?: r.ret;
+		}
+	}
+	return 0;
+}
+
+/* Called with the lock held. Voltages first on the way up, last on the way down. */
+static int set_level(int idx)
+{
+	const struct level *lv = &levels[idx];
+	int ret;
+
+	if (failed)
+		return -EIO;
+	if (lv->corner > cur_corner) {
+		ret = set_corner(lv->corner);
+		if (ret)
+			goto out;
+	}
+	if (lv->uv > cur_uv) {
+		ret = set_uv(lv->uv);
+		if (ret)
+			goto out;
+	}
+	if (level_bw(lv) > cur_bw)
+		bw_vote(level_bw(lv));
+	ret = set_cores(idx);
+	if (!ret)
+		ret = set_l2(lv);
+	if (ret)
+		goto out;
+	cur = idx;
+	bw_vote(asleep ? 1200 : level_bw(lv));
+	if (lv->uv < cur_uv)
+		ret = set_uv(lv->uv);
+	if (!ret && lv->corner < cur_corner)
+		ret = set_corner(lv->corner);
+out:
+	if (ret) {
+		/* No more voltage changes: go to the slowest speed and stay there. */
+		failed = true;
+		set_cores(0);
+		cur = 0;
+		dev_err(n5dev, "stopped at 300 MHz (%d)\n", ret);
+	}
+	return ret;
+}
+
+static int n5_target(struct cpufreq_policy *policy, unsigned int index)
+{
+	guard(mutex)(&lock);
+	return set_level(index);
+}
+
+static unsigned int n5_get(unsigned int cpu)
+{
+	return cur < 0 ? 0 : levels[cur].khz;
+}
+
+static int n5_init(struct cpufreq_policy *policy)
+{
+	cpumask_setall(policy->cpus);
+	policy->freq_table = table;
+	policy->suspend_freq = levels[5].khz;	/* 960 MHz while asleep */
+	policy->cpuinfo.transition_latency = 500 * NSEC_PER_USEC;
+	return 0;
+}
+
+/* Asleep the cores stay at 960 MHz, but the memory need not. */
+static int n5_suspend(struct cpufreq_policy *policy)
+{
+	int ret = cpufreq_generic_suspend(policy);
+
+	guard(mutex)(&lock);
+	asleep = true;
+	bw_vote(1200);
+	return ret;
+}
+
+static int n5_resume(struct cpufreq_policy *policy)
+{
+	guard(mutex)(&lock);
+	asleep = false;
+	if (cur >= 0)
+		bw_vote(level_bw(&levels[cur]));
+	return 0;
+}
+
+static struct cpufreq_driver n5_driver = {
+	.name = "n5-krait",
+	.flags = CPUFREQ_NEED_INITIAL_FREQ_CHECK | CPUFREQ_IS_COOLING_DEV,
+	.verify = cpufreq_generic_frequency_table_verify,
+	.target_index = n5_target,
+	.get = n5_get,
+	.init = n5_init,
+	.suspend = n5_suspend,
+	.resume = n5_resume,
+};
+
+/* A core that goes away is parked at 300 MHz, so it can never come back too fast for the rail. */
+static int n5_cpu_offline(unsigned int cpu)
+{
+	struct req r = { .idx = 0 };
+
+	guard(mutex)(&lock);
+	if (cur >= 0)
+		smp_call_function_single(cpu, set_core, &r, 1);
+	return 0;
+}
+
+static int n5_cpu_online(unsigned int cpu)
+{
+	struct req r = { };
+
+	guard(mutex)(&lock);
+	if (cur > 0) {
+		r.idx = cur;
+		smp_call_function_single(cpu, set_core, &r, 1);
+	}
+	return 0;
+}
+
+static void dump(void)
+{
+	int i;
+
+	for (i = 0; i <= NCPU; i++)
+		dev_info(n5dev, "%s%d: mux %08x pll mode %x L %u user %08x config %08x status %08x gate %08x\n",
+			 i == NCPU ? "L2 " : "cpu", i == NCPU ? 0 : i, krait_get_l2_indirect_reg(cpmr[i]),
+			 readl_relaxed(pll[i] + PLL_MODE), readl_relaxed(pll[i] + PLL_L),
+			 readl_relaxed(pll[i] + PLL_USER), readl_relaxed(pll[i] + PLL_CONFIG),
+			 readl_relaxed(pll[i] + PLL_STATUS), i == NCPU ? 0 : readl_relaxed(acc[i] + 0x14));
+	dev_info(n5dev, "saw id %08x status %08x vctl %08x, mx %d uV, level %d, rail %u uV, corner %u%s\n",
+		 readl_relaxed(saw + SAW_ID), readl_relaxed(saw + SAW_PMIC_STS), readl_relaxed(saw + SAW_VCTL),
+		 regulator_get_voltage(mx), cur, cur_uv, cur_corner, failed ? ", FAILED" : "");
+}
+
+static int start(void)
+{
+	int i, ret;
+
+	/* All cores must be fed by the rail itself (BHS on, bypass on), not by their LDO. */
+	for (i = 0; i < NCPU; i++)
+		if ((readl_relaxed(acc[i] + 0x14) & 0x3f7f) != 0x3f7f) {
+			dev_err(n5dev, "cpu%d is not on its head switch\n", i);
+			return -EINVAL;
+		}
+	if (!((readl_relaxed(saw + SAW_ID) >> 2) & 1)) {
+		dev_err(n5dev, "no PMIC arbiter in the SAW\n");
+		return -ENODEV;
+	}
+	/* The memory rail stays at the stock kernel's level for fast cores; it must not be below the digital one. */
+	ret = regulator_set_voltage(mx, 1050000, 1050000) ?: regulator_enable(mx);
+	if (ret) {
+		dev_err(n5dev, "mx: %d\n", ret);
+		return ret;
+	}
+	ret = pm_runtime_resume_and_get(n5dev);
+	if (ret)
+		return ret;
+
+	mutex_lock(&lock);
+	ret = set_corner(CORNER_HIGH);
+	cur_uv = 0;	/* the same 0.9 V as now, but through our own path: proves that it works */
+	if (!ret)
+		ret = set_uv(900000);
+	mutex_unlock(&lock);
+	if (ret)
+		return ret;
+
+	ret = cpuhp_setup_state_nocalls(CPUHP_AP_ONLINE_DYN, "cpufreq/n5:online", n5_cpu_online, n5_cpu_offline);
+	if (ret < 0)
+		return ret;
+	hp_state = ret;
+	for (i = 0; i < ARRAY_SIZE(levels); i++)
+		table[i].frequency = levels[i].khz;
+	table[i].frequency = CPUFREQ_TABLE_END;
+	mutex_lock(&lock);
+	ret = set_level(5);	/* 960 MHz, what cpu0 runs at already */
+	mutex_unlock(&lock);
+	if (ret)
+		return ret;
+	ret = cpufreq_register_driver(&n5_driver);
+	dev_info(n5dev, "started: %d\n", ret);
+	return ret;
+}
+
+static int l2_set(const char *val, const struct kernel_param *kp)
+{
+	int ret;
+
+	guard(mutex)(&lock);
+	ret = param_set_bool(val, kp);
+	if (!ret && cur >= 0)
+		ret = set_level(cur);
+	return ret;
+}
+
+static const struct kernel_param_ops l2_ops = { .set = l2_set, .get = param_get_bool };
+module_param_cb(l2, &l2_ops, &l2, 0644);
+MODULE_PARM_DESC(l2, "1: the L2 cache follows the CPU speed");
+
+static int enable;
+static DEFINE_MUTEX(start_lock);
+
+static int enable_set(const char *val, const struct kernel_param *kp)
+{
+	int want, ret = kstrtoint(val, 0, &want);
+
+	if (ret)
+		return ret;
+	if (!n5dev) {			/* from the command line, before the probe */
+		enable = want;
+		return 0;
+	}
+	guard(mutex)(&start_lock);
+	if (want == 2) {
+		dump();
+		return 0;
+	}
+	if (want != 1 || enable == 1 || !chip_ok)
+		return enable == want ? 0 : -EINVAL;
+	ret = start();
+	dump();
+	enable = ret ? -1 : 1;		/* after a failure only a reboot helps */
+	return ret;
+}
+
+static const struct kernel_param_ops enable_ops = { .set = enable_set, .get = param_get_int };
+module_param_cb(enable, &enable_ops, &enable, 0644);
+MODULE_PARM_DESC(enable, "1: start (no way back without a reboot), 2: print the registers");
+
+static int n5_probe(struct platform_device *pdev)
+{
+	struct device *dev = &pdev->dev;
+	void __iomem *fuse;
+	u32 f0, f1;
+	int i;
+
+	mx = devm_regulator_get(dev, "vdd-mx");
+	if (IS_ERR(mx))
+		return dev_err_probe(dev, PTR_ERR(mx), "vdd-mx\n");
+	ddr = devm_of_icc_get(dev, NULL);
+	if (PTR_ERR_OR_ZERO(ddr) == -EPROBE_DEFER)
+		return -EPROBE_DEFER;
+	if (IS_ERR_OR_NULL(ddr)) {
+		dev_warn(dev, "no memory path: %pe\n", ddr);
+		ddr = NULL;
+	}
+	fuse = devm_ioremap(dev, 0xfc4bc0b0, 8);
+	saw = devm_ioremap(dev, 0xf9012000, 0x1000);
+	if (!fuse || !saw)
+		return -ENOMEM;
+	for (i = 0; i <= NCPU; i++) {
+		pll[i] = devm_ioremap(dev, pll_phys[i], 0x100);
+		if (i < NCPU)
+			acc[i] = devm_ioremap(dev, acc_phys[i], 0x100);
+		if (!pll[i] || (i < NCPU && !acc[i]))
+			return -ENOMEM;
+	}
+	devm_pm_runtime_enable(dev);
+	/* no RPM votes in the noirq phase: its answer cannot arrive there (5 s timeout) */
+	dev_pm_syscore_device(dev, true);
+	f0 = readl_relaxed(fuse);
+	f1 = readl_relaxed(fuse + 4);
+	chip_ok = f0 == FUSE0 && (f1 & FUSE1_PVS_OK);
+	dev_info(dev, "fuses %08x %08x: speed bin %u, PVS bin %u, %s\n", f0, f1, f0 & 7, (f0 >> 6) & 7,
+		 chip_ok ? "the table fits" : "NOT the chip of this table, will not start");
+	n5dev = dev;
+	bw_vote(6400);		/* until start() */
+	dump();
+	if (enable == 1 && chip_ok) {
+		enable = start() ? -1 : 1;
+		dump();
+	}
+	return 0;
+}
+
+static const struct of_device_id n5_match[] = { { .compatible = "lg,hammerhead-cpufreq" }, { } };
+
+static struct platform_driver n5_platform_driver = {
+	.probe = n5_probe,
+	.driver = { .name = "n5-cpufreq", .of_match_table = n5_match, .suppress_bind_attrs = true },
+};
+builtin_platform_driver(n5_platform_driver);

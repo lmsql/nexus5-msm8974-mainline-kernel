@@ -6,6 +6,9 @@
 
 #include "drm/drm_drv.h"
 
+#include <linux/devfreq.h>
+#include <linux/pm_opp.h>
+#include <linux/pm_qos.h>
 #include "msm_gpu.h"
 #include "msm_gem.h"
 #include "msm_mmu.h"
@@ -56,10 +59,37 @@ static int disable_pwrrail(struct msm_gpu *gpu)
 	return 0;
 }
 
+/* The speed to wake up at: what devfreq last chose, within the current limits (thermal, sysfs) */
+unsigned long n5_start_rate(struct msm_gpu *gpu)
+{
+	struct devfreq *d = gpu->devfreq.devfreq;
+	struct device *dev = &gpu->pdev->dev;
+	unsigned long rate = gpu->fast_rate;
+	struct dev_pm_opp *opp;
+	s64 max;
+
+	if (!d)
+		return rate;
+	if (d->previous_freq)
+		rate = min(rate, d->previous_freq);
+	max = (s64)dev_pm_qos_read_value(dev, DEV_PM_QOS_MAX_FREQUENCY) * 1000;
+	if (rate > max)
+		rate = max;
+	opp = dev_pm_opp_find_freq_floor(dev, &rate);
+	if (IS_ERR(opp)) {	/* below the lowest step: take that one */
+		rate = 0;
+		opp = dev_pm_opp_find_freq_ceil(dev, &rate);
+		if (IS_ERR(opp))
+			return gpu->fast_rate;
+	}
+	dev_pm_opp_put(opp);
+	return rate;
+}
+
 static int enable_clk(struct msm_gpu *gpu)
 {
 	if (gpu->core_clk && gpu->fast_rate)
-		dev_pm_opp_set_rate(&gpu->pdev->dev, gpu->fast_rate);
+		dev_pm_opp_set_rate(&gpu->pdev->dev, n5_start_rate(gpu));
 
 	/* Set the RBBM timer rate to 19.2Mhz */
 	if (gpu->rbbmtimer_clk)
@@ -707,7 +737,7 @@ static void retire_submit(struct msm_gpu *gpu, struct msm_ringbuffer *ring,
 	/* Calculate the clock frequency from the number of CP cycles */
 	if (elapsed) {
 		clock = cycles * 1000;
-		do_div(clock, elapsed);
+		clock = div64_u64(clock, elapsed);
 	}
 
 	submit->queue->ctx->elapsed_ns += elapsed;
@@ -988,6 +1018,7 @@ int msm_gpu_init(struct drm_device *drm, struct platform_device *pdev,
 	}
 
 	msm_gem_object_set_name(gpu->memptrs_bo, "memptrs");
+	memset(memptrs, 0, sizeof(struct msm_rbmemptrs) * nr_rings);
 
 	if (nr_rings > ARRAY_SIZE(gpu->rb)) {
 		DRM_DEV_INFO_ONCE(drm->dev, "Only creating %zu ringbuffers\n",

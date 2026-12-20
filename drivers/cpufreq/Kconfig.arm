@@ -273,3 +273,8 @@ config ARM_PXA2xx_CPUFREQ
 	  This add the CPUFreq driver support for Intel PXA2xx SOCs.
 
 	  If in doubt, say N.
+
+config ARM_N5_CPUFREQ
+	bool "LG Nexus 5 CPU frequency"
+	depends on ARCH_QCOM && ARM
+	select KRAIT_L2_ACCESSORS

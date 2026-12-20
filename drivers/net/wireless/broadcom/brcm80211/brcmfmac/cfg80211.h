@@ -329,6 +329,8 @@ struct brcmf_cfg80211_wowl {
 	wait_queue_head_t nd_data_wait;
 	bool nd_data_completed;
 	bool nd_enabled;
+	bool n5_stay;
+	bool n5_filter;
 };
 
 /**
@@ -366,7 +368,10 @@ struct brcmf_cfg80211_wowl {
  * @wowl: wowl related information.
  * @pno: information of pno module.
  */
+struct brcmf_sae;
+
 struct brcmf_cfg80211_info {
+	struct brcmf_sae *sae;
 	struct wiphy *wiphy;
 	struct brcmf_cfg80211_conf *conf;
 	struct brcmf_p2p_info p2p;

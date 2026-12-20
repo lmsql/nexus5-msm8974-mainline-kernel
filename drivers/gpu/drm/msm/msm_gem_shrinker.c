@@ -105,6 +105,10 @@ out_unlock:
 static bool
 purge(struct drm_gem_object *obj, struct ww_acquire_ctx *unused)
 {
+	/* VRAM carveout buffers have no shmem backing to give back: */
+	if (to_msm_bo(obj)->vram_node)
+		return false;
+
 	if (!is_purgeable(to_msm_bo(obj)))
 		return false;
 
@@ -117,6 +121,10 @@ purge(struct drm_gem_object *obj, struct ww_acquire_ctx *unused)
 static bool
 evict(struct drm_gem_object *obj, struct ww_acquire_ctx *unused)
 {
+	/* VRAM carveout buffers have no shmem backing to give back: */
+	if (to_msm_bo(obj)->vram_node)
+		return false;
+
 	if (is_unevictable(to_msm_bo(obj)))
 		return false;
 

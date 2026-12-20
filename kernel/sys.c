@@ -1325,9 +1325,24 @@ DECLARE_RWSEM(uts_sem);
  * And we map 4.x and later versions to 2.6.60+x, so 4.0/5.0/6.0/... would be
  * 2.6.60.
  */
+static char android_uname[65] __ro_after_init;
+
+static int __init android_uname_setup(char *str)
+{
+	strscpy(android_uname, str, sizeof(android_uname));
+	return 1;
+}
+__setup("android_uname=", android_uname_setup);
+
 static int override_release(char __user *release, size_t len)
 {
 	int ret = 0;
+
+	if (android_uname[0]) {
+		size_t n = strlen(android_uname) + 1;
+
+		return copy_to_user(release, android_uname, min(n, len)) ? -EFAULT : 0;
+	}
 
 	if (current->personality & UNAME26) {
 		const char *rest = UTS_RELEASE;

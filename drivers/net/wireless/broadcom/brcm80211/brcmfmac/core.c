@@ -13,6 +13,7 @@
 #include <net/addrconf.h>
 #include <net/ieee80211_radiotap.h>
 #include <net/ipv6.h>
+#include <brcm_hw_ids.h>
 #include <brcmu_utils.h>
 #include <brcmu_wifi.h>
 
@@ -97,6 +98,12 @@ void brcmf_configure_arp_nd_offload(struct brcmf_if *ifp, bool enable)
 {
 	s32 err;
 	u32 mode;
+
+	/* The ARP agent of the BCM4339 leaves some peers without a usable answer: traffic
+	 * stops for 15 s and more until they ask again. The host answers by itself.
+	 */
+	if (ifp->drvr->bus_if->chip == BRCM_CC_4339_CHIP_ID)
+		enable = false;
 
 	if (enable && brcmf_is_apmode_operating(ifp->drvr->wiphy)) {
 		brcmf_dbg(TRACE, "Skip ARP/ND offload enable when soft AP is running\n");

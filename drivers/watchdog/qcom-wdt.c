@@ -361,9 +361,16 @@ static int qcom_wdt_probe(struct platform_device *pdev)
 	return 0;
 }
 
+static bool keep;
+module_param(keep, bool, 0644);
+MODULE_PARM_DESC(keep, "leave the watchdog on during suspend (tests)");
+
 static int __maybe_unused qcom_wdt_suspend(struct device *dev)
 {
 	struct qcom_wdt *wdt = dev_get_drvdata(dev);
+
+	if (keep)
+		return 0;
 
 	if (watchdog_active(&wdt->wdd))
 		qcom_wdt_stop(&wdt->wdd);

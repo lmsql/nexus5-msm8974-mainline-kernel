@@ -233,6 +233,28 @@ static const struct mdp_kms_funcs kms_funcs = {
 	.set_irqmask         = mdp5_set_irqmask,
 };
 
+/* n5_bw: memory speed for the display, only while it is on. MB/s, 8 of them are 1 MHz of memory clock. */
+static struct icc_path *n5_path;
+static unsigned int n5_bw = 3200;
+static int n5_bw_on;
+
+static void n5_bw_vote(void)
+{
+	if (n5_path)
+		icc_set_bw(n5_path, 0, n5_bw_on > 0 ? MBps_to_icc(n5_bw) : 0);
+}
+
+static int n5_bw_set(const char *val, const struct kernel_param *kp)
+{
+	int ret = param_set_uint(val, kp);
+
+	if (!ret)
+		n5_bw_vote();
+	return ret;
+}
+static const struct kernel_param_ops n5_bw_ops = { .set = n5_bw_set, .get = param_get_uint };
+module_param_cb(n5_bw, &n5_bw_ops, &n5_bw, 0644);
+
 static int mdp5_disable(struct mdp5_kms *mdp5_kms)
 {
 	DBG("");
@@ -246,6 +268,8 @@ static int mdp5_disable(struct mdp5_kms *mdp5_kms)
 	clk_disable_unprepare(mdp5_kms->axi_clk);
 	clk_disable_unprepare(mdp5_kms->core_clk);
 	clk_disable_unprepare(mdp5_kms->lut_clk);
+	if (--n5_bw_on == 0)
+		n5_bw_vote();
 
 	return 0;
 }
@@ -255,6 +279,8 @@ static int mdp5_enable(struct mdp5_kms *mdp5_kms)
 	DBG("");
 
 	mdp5_kms->enable_count++;
+	if (++n5_bw_on == 1)
+		n5_bw_vote();
 
 	clk_prepare_enable(mdp5_kms->ahb_clk);
 	clk_prepare_enable(mdp5_kms->axi_clk);
@@ -797,7 +823,8 @@ static int mdp5_setup_interconnect(struct platform_device *pdev)
 		return 0;
 	}
 
-	icc_set_bw(path0, 0, MBps_to_icc(6400));
+	icc_set_bw(path0, 0, MBps_to_icc(6400));	/* until the first mdp5_disable */
+	n5_path = path0;
 
 	if (!IS_ERR_OR_NULL(path1))
 		icc_set_bw(path1, 0, MBps_to_icc(6400));

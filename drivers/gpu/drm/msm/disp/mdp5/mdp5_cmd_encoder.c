@@ -149,6 +149,13 @@ void mdp5_cmd_encoder_enable(struct drm_encoder *encoder)
 	if (WARN_ON(mdp5_cmd_enc->enabled))
 		return;
 
+	/*
+	 * mode_set does not run when only the active state changes, and the tearcheck
+	 * and CTL registers are lost with the power domain: program them again.
+	 */
+	mdp5_cmd_encoder_mode_set(encoder, &encoder->crtc->state->adjusted_mode,
+				  &encoder->crtc->state->adjusted_mode);
+
 	if (pingpong_tearcheck_enable(encoder))
 		return;
 

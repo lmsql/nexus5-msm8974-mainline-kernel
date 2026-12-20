@@ -2239,7 +2239,9 @@ brcmf_set_key_mgmt(struct net_device *ndev, struct cfg80211_connect_params *sme)
 		mfp = BRCMF_MFP_REQUIRED;
 	else if (rsn_cap & RSN_CAP_MFPC_MASK)
 		mfp = BRCMF_MFP_CAPABLE;
-	brcmf_fil_bsscfg_int_set(netdev_priv(ndev), "mfp", mfp);
+	err = brcmf_fil_bsscfg_int_set(netdev_priv(ndev), "mfp", mfp);
+	if (err && mfp != BRCMF_MFP_NONE)
+		return err;	/* never unprotected */
 
 skip_mfp_config:
 	brcmf_dbg(CONN, "setting wpa_auth to 0x%0x\n", val);
@@ -4174,6 +4176,38 @@ static void brcmf_report_wowl_wakeind(struct wiphy *wiphy, struct brcmf_if *ifp)
 
 #endif /* CONFIG_PM */
 
+#define N5_FILTER_ID	100
+
+/* Asleep: pass only frames addressed to us to the host; the firmware answers ARP/ND itself. */
+static void n5_stay_connected(struct brcmf_cfg80211_info *cfg, struct brcmf_if *ifp, bool sleep)
+{
+	struct {
+		__le32 id, type, negate, offset, size;
+		u8 mask, pattern;
+	} __packed add = { .id = cpu_to_le32(N5_FILTER_ID), .size = cpu_to_le32(1), .mask = 0x01 };
+	struct { __le32 id, enable; } __packed en = {
+		.id = cpu_to_le32(N5_FILTER_ID), .enable = cpu_to_le32(sleep) };
+	s32 e1 = 0, e2, e3 = 0, e4;
+
+	if (!cfg->wowl.n5_filter) {
+		e1 = brcmf_fil_iovar_data_set(ifp, "pkt_filter_add", &add, sizeof(add));
+		cfg->wowl.n5_filter = !e1;
+	}
+	e2 = brcmf_fil_iovar_data_set(ifp, "pkt_filter_enable", &en, sizeof(en));
+	if (sleep)
+		e3 = brcmf_fil_iovar_int_set(ifp, "pkt_filter_mode", 1);
+	e4 = brcmf_fil_iovar_int_set(ifp, "bcn_li_dtim", sleep ? 3 : 0);
+	cfg->wowl.n5_stay = sleep;
+	pr_info("n5_wifi: %s, filter %d %d %d, dtim %d\n", sleep ? "stays connected" : "awake", e1, e2, e3, e4);
+}
+
+static bool n5_no_triggers(const struct cfg80211_wowlan *w)
+{
+	return !w->any && !w->disconnect && !w->magic_pkt && !w->gtk_rekey_failure &&
+	       !w->eap_identity_req && !w->four_way_handshake && !w->rfkill_release &&
+	       !w->n_patterns && !w->nd_config && !w->tcp;
+}
+
 static s32 brcmf_cfg80211_resume(struct wiphy *wiphy)
 {
 	struct brcmf_cfg80211_info *cfg = wiphy_to_cfg(wiphy);
@@ -4181,6 +4215,9 @@ static s32 brcmf_cfg80211_resume(struct wiphy *wiphy)
 	struct brcmf_if *ifp = netdev_priv(ndev);
 
 	brcmf_dbg(TRACE, "Enter\n");
+
+	if (cfg->wowl.n5_stay)
+		n5_stay_connected(cfg, ifp, false);
 
 	if (cfg->wowl.active) {
 		brcmf_report_wowl_wakeind(wiphy, ifp);
@@ -4292,15 +4329,23 @@ static s32 brcmf_cfg80211_suspend(struct wiphy *wiphy,
 	if (!check_vif_up(ifp->vif))
 		goto exit;
 
-	/* Stop scheduled scan */
-	if (brcmf_feat_is_enabled(ifp, BRCMF_FEAT_PNO))
+	/* Stop scheduled scan, n5_awake_scan: unless it may wake us */
+	if (brcmf_feat_is_enabled(ifp, BRCMF_FEAT_PNO) && !(wowl && n5_no_triggers(wowl)))
 		brcmf_cfg80211_sched_scan_stop(wiphy, ndev, 0);
 
 	/* end any scanning */
 	if (test_bit(BRCMF_SCAN_STATUS_BUSY, &cfg->scan_status))
 		brcmf_abort_scanning(cfg);
 
-	if (wowl == NULL) {
+	if (wowl && n5_no_triggers(wowl)) {
+		bool on = test_bit(BRCMF_VIF_STATUS_CONNECTED, &ifp->vif->sme_state);
+
+		brcmf_bus_wowl_config(cfg->pub->bus_if, true);
+		if (on)
+			n5_stay_connected(cfg, ifp, true);
+		else
+			brcmf_set_mpc(ifp, 1);
+	} else if (wowl == NULL) {
 		brcmf_bus_wowl_config(cfg->pub->bus_if, false);
 		list_for_each_entry(vif, &cfg->vif_list, list) {
 			if (!test_bit(BRCMF_VIF_STATUS_READY, &vif->sme_state))
@@ -6485,7 +6530,9 @@ done:
 	cfg80211_roamed(ndev, &roam_info, GFP_KERNEL);
 	brcmf_dbg(CONN, "Report roaming result\n");
 
-	if (profile->use_fwsup == BRCMF_PROFILE_FWSUP_1X && profile->is_ft) {
+	if ((profile->use_fwsup == BRCMF_PROFILE_FWSUP_1X && profile->is_ft) ||
+	    profile->use_fwsup == BRCMF_PROFILE_FWSUP_PSK ||
+	    profile->use_fwsup == BRCMF_PROFILE_FWSUP_SAE) {
 		cfg80211_port_authorized(ndev, profile->bssid, NULL, 0, GFP_KERNEL);
 		brcmf_dbg(CONN, "Report port authorized\n");
 	}
@@ -6590,6 +6637,8 @@ brcmf_notify_connect_status_ap(struct brcmf_cfg80211_info *cfg,
 	return 0;
 }
 
+#include "sae_n5.c.inc"
+
 static s32
 brcmf_notify_connect_status(struct brcmf_if *ifp,
 			    const struct brcmf_event_msg *e, void *data)
@@ -6634,6 +6683,8 @@ brcmf_notify_connect_status(struct brcmf_if *ifp,
 				     &ifp->vif->sme_state) &&
 			    memcmp(profile->bssid, e->addr, ETH_ALEN))
 				return err;
+			if (brcmf_sae_retry(ifp, e))
+				return err;
 
 			brcmf_bss_connect_done(cfg, ndev, e, false);
 			brcmf_link_down(ifp->vif,
@@ -6651,7 +6702,7 @@ brcmf_notify_connect_status(struct brcmf_if *ifp,
 		if (brcmf_is_ibssmode(ifp->vif))
 			clear_bit(BRCMF_VIF_STATUS_CONNECTING,
 				  &ifp->vif->sme_state);
-		else
+		else if (!brcmf_sae_retry(ifp, e))
 			brcmf_bss_connect_done(cfg, ndev, e, false);
 	}
 
@@ -7720,6 +7771,7 @@ static int brcmf_setup_wiphy(struct wiphy *wiphy, struct brcmf_if *ifp)
 		wiphy->flags |= WIPHY_FLAG_SUPPORTS_TDLS;
 	if (!ifp->drvr->settings->roamoff)
 		wiphy->flags |= WIPHY_FLAG_SUPPORTS_FW_ROAM;
+	brcmf_sae_init(ifp);
 	if (brcmf_feat_is_enabled(ifp, BRCMF_FEAT_FWSUP)) {
 		wiphy_ext_feature_set(wiphy,
 				      NL80211_EXT_FEATURE_4WAY_HANDSHAKE_STA_PSK);
@@ -8425,6 +8477,12 @@ struct brcmf_cfg80211_info *brcmf_cfg80211_attach(struct brcmf_pub *drvr,
 		goto priv_out;
 	}
 
+#ifdef CONFIG_PM
+	/* An empty config: cfg80211 must not disconnect before it calls our suspend. */
+	if (drvr->bus_if->wowl_supported && !wiphy->wowlan_config)
+		wiphy->wowlan_config = kzalloc(sizeof(*wiphy->wowlan_config), GFP_KERNEL);
+#endif
+
 	err = brcmf_setup_wiphybands(cfg);
 	if (err) {
 		bphy_err(drvr, "Setting wiphy bands failed (%d)\n", err);
@@ -8505,6 +8563,7 @@ detach:
 wiphy_unreg_out:
 	wiphy_unregister(cfg->wiphy);
 priv_out:
+	brcmf_sae_exit(cfg);
 	wl_deinit_priv(cfg);
 	brcmf_free_vif(vif);
 	ifp->vif = NULL;
@@ -8522,6 +8581,7 @@ void brcmf_cfg80211_detach(struct brcmf_cfg80211_info *cfg)
 	brcmf_pno_detach(cfg);
 	brcmf_btcoex_detach(cfg);
 	wiphy_unregister(cfg->wiphy);
+	brcmf_sae_exit(cfg);
 	wl_deinit_priv(cfg);
 	cancel_work_sync(&cfg->escan_timeout_work);
 	brcmf_free_wiphy(cfg->wiphy);

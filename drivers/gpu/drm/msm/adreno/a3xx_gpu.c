@@ -1,3 +1,4 @@
+#include <linux/pm_opp.h>
 // SPDX-License-Identifier: GPL-2.0-only
 /*
  * Copyright (C) 2013 Red Hat
@@ -540,6 +541,47 @@ static u32 a3xx_get_rptr(struct msm_gpu *gpu, struct msm_ringbuffer *ring)
 	return ring->memptrs->rptr;
 }
 
+/* Memory and OCMEM speed by GPU step, from the bus levels in the stock msm8974-gpu.dtsi; nothing while it is off */
+static struct icc_path *n5_gfx_path, *n5_ocmem_path;
+
+static void n5_vote(unsigned long freq)
+{
+	if (!n5_gfx_path)
+		return;
+	icc_set_bw(n5_gfx_path, 0, MBps_to_icc(!freq ? 0 : freq > 200000000 ? 6400 : 4000));
+	icc_set_bw(n5_ocmem_path, 0, MBps_to_icc(!freq ? 0 : freq > 320000000 ? 7600 :
+						 freq > 200000000 ? 4500 : 3000));
+}
+
+static int n5_pm_resume(struct msm_gpu *gpu)
+{
+	n5_vote(n5_start_rate(gpu));
+	return msm_gpu_pm_resume(gpu);
+}
+
+static void n5_set_freq(struct msm_gpu *gpu, struct dev_pm_opp *opp, bool suspended)
+{
+	unsigned long freq = dev_pm_opp_get_freq(opp);
+	bool up = freq > clk_get_rate(gpu->core_clk);
+
+	if (suspended)		/* n5_start_rate() picks it up at the resume */
+		return;
+	if (up)
+		n5_vote(freq);
+	dev_pm_opp_set_rate(&gpu->pdev->dev, freq);
+	if (!up)
+		n5_vote(freq);
+}
+
+static int n5_pm_suspend(struct msm_gpu *gpu)
+{
+	int ret = a3xx_pm_suspend(gpu);
+
+	if (!ret)
+		n5_vote(0);
+	return ret;
+}
+
 static struct msm_gpu *a3xx_gpu_init(struct drm_device *dev)
 {
 	struct a3xx_gpu *a3xx_gpu = NULL;
@@ -602,8 +644,10 @@ static struct msm_gpu *a3xx_gpu_init(struct drm_device *dev)
 	 * frequency by the bus width (8). We'll want to scale this later on to
 	 * improve battery life.
 	 */
-	icc_set_bw(icc_path, 0, Bps_to_icc(gpu->fast_rate) * 8);
-	icc_set_bw(ocmem_icc_path, 0, Bps_to_icc(gpu->fast_rate) * 8);
+	icc_set_bw(icc_path, 0, MBps_to_icc(6400));	/* until the first n5_pm_suspend */
+	icc_set_bw(ocmem_icc_path, 0, MBps_to_icc(7600));
+	n5_ocmem_path = ocmem_icc_path;
+	n5_gfx_path = icc_path;
 
 	return gpu;
 
@@ -619,8 +663,8 @@ const struct adreno_gpu_funcs a3xx_gpu_funcs = {
 		.get_param = adreno_get_param,
 		.set_param = adreno_set_param,
 		.hw_init = a3xx_hw_init,
-		.pm_suspend = a3xx_pm_suspend,
-		.pm_resume = msm_gpu_pm_resume,
+		.pm_suspend = n5_pm_suspend,
+		.pm_resume = n5_pm_resume,
 		.recover = a3xx_recover,
 		.submit = a3xx_submit,
 		.active_ring = adreno_active_ring,
@@ -630,6 +674,7 @@ const struct adreno_gpu_funcs a3xx_gpu_funcs = {
 		.show = adreno_show,
 #endif
 		.gpu_busy = a3xx_gpu_busy,
+		.gpu_set_freq = n5_set_freq,
 		.gpu_state_get = a3xx_gpu_state_get,
 		.gpu_state_put = adreno_gpu_state_put,
 		.create_vm = adreno_create_vm,

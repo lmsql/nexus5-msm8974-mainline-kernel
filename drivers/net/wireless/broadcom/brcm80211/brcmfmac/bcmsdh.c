@@ -59,12 +59,20 @@ struct brcmf_sdiod_freezer {
 	struct completion resumed;
 };
 
+static struct wakeup_source *n5_ws;
+static bool n5_asleep, n5_woke;
+
 static irqreturn_t brcmf_sdiod_oob_irqhandler(int irq, void *dev_id)
 {
 	struct brcmf_bus *bus_if = dev_get_drvdata(dev_id);
 	struct brcmf_sdio_dev *sdiodev = bus_if->bus_priv.sdio;
 
 	brcmf_dbg(INTR, "OOB intr triggered\n");
+	if (n5_asleep) {
+		n5_asleep = false;
+		n5_woke = true;
+		pm_wakeup_ws_event(n5_ws, 1000, true);
+	}
 
 	/* out-of-band interrupt is level-triggered which won't
 	 * be cleared until dpc
@@ -116,6 +124,8 @@ int brcmf_sdiod_intr_register(struct brcmf_sdio_dev *sdiodev)
 			return ret;
 		}
 		sdiodev->oob_irq_requested = true;
+		if (!n5_ws)
+			n5_ws = wakeup_source_register(NULL, "n5_wifi");
 
 		ret = enable_irq_wake(pdata->oob_irq_nr);
 		if (ret != 0) {
@@ -1213,6 +1223,8 @@ static int brcmf_ops_sdio_suspend(struct device *dev)
 
 		if (sdio_set_host_pm_flags(sdiodev->func1, sdio_flags))
 			brcmf_err("Failed to set pm_flags %x\n", sdio_flags);
+		n5_woke = false;
+		n5_asleep = sdiodev->wowl_enabled && n5_ws;
 
 	} else {
 		/* power will be cut so remove device, probe again in resume */
@@ -1238,6 +1250,13 @@ static int brcmf_ops_sdio_resume(struct device *dev)
 	brcmf_dbg(SDIO, "Enter: F%d\n", func->num);
 	if (func->num != 2)
 		return 0;
+
+	n5_asleep = false;
+	if (n5_woke) {		/* time for Android to read what came in */
+		pr_info("n5_wifi: woke the phone\n");
+		pm_wakeup_ws_event(n5_ws, 2000, false);
+		n5_woke = false;
+	}
 
 	if (!sdiodev->wowl_enabled && cap_power_off) {
 		/* bus was powered off and device removed, probe again */

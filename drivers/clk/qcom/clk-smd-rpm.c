@@ -346,8 +346,12 @@ static int clk_smd_rpm_set_rate(struct clk_hw *hw, unsigned long rate,
 
 	guard(mutex)(&rpm_smd_clk_lock);
 
-	if (!r->enabled)
+	if (!r->enabled) {
+		/* n5_gfx3d: keep it for the prepare, else the GPU always starts at INT_MAX = full speed */
+		if (r->rpm_res_type == QCOM_SMD_RPM_MEM_CLK && r->rpm_clk_id == 1)
+			r->rate = rate;
 		return 0;
+	}
 
 	to_active_sleep(r, rate, &this_rate, &this_sleep_rate);
 

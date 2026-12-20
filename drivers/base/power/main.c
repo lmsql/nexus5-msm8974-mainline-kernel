@@ -621,6 +621,7 @@ static void dpm_watchdog_handler(struct timer_list *t)
 	dev_warn(wd->dev, "**** DPM device timeout after %u seconds; %u seconds until panic ****\n",
 		 dpm_watchdog_warning_timeout, time_left);
 	show_stack(wd->tsk, NULL, KERN_WARNING);
+	show_state_filter(TASK_UNINTERRUPTIBLE); /* n5: blocked tasks */
 
 	wd->fatal = true;
 	mod_timer(timer, jiffies + HZ * time_left);

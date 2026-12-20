@@ -103,6 +103,7 @@ struct brcmf_bus_ops {
 	void (*wowl_config)(struct device *dev, bool enabled);
 	size_t (*get_ramsize)(struct device *dev);
 	int (*get_memdump)(struct device *dev, void *data, size_t len);
+	int (*ramrw)(struct device *dev, bool write, u32 addr, void *data, uint len);
 	int (*get_blob)(struct device *dev, const struct firmware **fw,
 			enum brcmf_blob_type type);
 	void (*debugfs_create)(struct device *dev);

@@ -5,6 +5,7 @@
  */
 
 #include <linux/debugfs.h>
+#include <linux/delay.h>
 #include <linux/err.h>
 #include <linux/io.h>
 #include <linux/module.h>
@@ -699,7 +700,7 @@ static irqreturn_t tsens_critical_irq_thread(int irq, void *data)
 static irqreturn_t tsens_irq_thread(int irq, void *data)
 {
 	struct tsens_priv *priv = data;
-	struct tsens_irq_data d;
+	struct tsens_irq_data d = {};
 	int i;
 
 	for (i = 0; i < priv->num_sensors; i++) {
@@ -722,6 +723,11 @@ static irqreturn_t tsens_irq_thread(int irq, void *data)
 			break;
 		}
 	}
+
+	/* n5: level interrupt that stays up while a sensor sits on its threshold (2000/s seen).
+	 * The line is masked until we return, so look at most four times a second (stock: 250 ms).
+	 */
+	msleep(250);
 
 	return IRQ_HANDLED;
 }
@@ -1228,6 +1234,37 @@ static const struct thermal_zone_device_ops tsens_of_ops = {
 	.set_trips = tsens_set_trips,
 };
 
+static int n5_tsens_irq;
+static bool n5_tsens_masked;
+
+static void n5_tsens_unmask(struct work_struct *work)
+{
+	if (n5_tsens_masked) {
+		n5_tsens_masked = false;
+		enable_irq(n5_tsens_irq);
+		pr_info("n5_tsens: trip interrupt on\n");
+	}
+}
+static DECLARE_DELAYED_WORK(n5_tsens_work, n5_tsens_unmask);
+
+static int n5_tsens_pm(struct notifier_block *nb, unsigned long mode, void *p)
+{
+	if (mode == PM_SUSPEND_PREPARE) {
+		cancel_delayed_work_sync(&n5_tsens_work);
+		if (!n5_tsens_masked) {
+			disable_irq(n5_tsens_irq);
+			n5_tsens_masked = true;
+		}
+	} else if (mode == PM_POST_SUSPEND) {
+		schedule_delayed_work(&n5_tsens_work, HZ);
+	}
+	return NOTIFY_OK;
+}
+static struct notifier_block n5_tsens_nb = {
+	.notifier_call = n5_tsens_pm,
+	.priority = INT_MAX,
+};
+
 static int tsens_register_irq(struct tsens_priv *priv, char *irqname,
 			      irq_handler_t thread_fn, int *irq_num)
 {
@@ -1258,8 +1295,13 @@ static int tsens_register_irq(struct tsens_priv *priv, char *irqname,
 							dev_name(&pdev->dev),
 							priv);
 
-		if (!ret)
+		if (!ret) {
 			*irq_num = irq;
+			if (!n5_tsens_irq) {
+				n5_tsens_irq = irq;
+				register_pm_notifier(&n5_tsens_nb);
+			}
+		}
 	}
 
 	put_device(&pdev->dev);
