@@ -5,14 +5,22 @@
  *                      /sys/module/n5_safe/parameters/ok within SECS
  *   n5_safe_test=N     1 panic right after the memory setup, 2 panic at early_initcall,
  *                      3 one CPU hangs with interrupts off, 4 hang that only the time limit sees
- * The mark "stop in the bootloader" is in IMEM from the first moment on. Not covered: all CPUs stuck with
- * interrupts off, or a kernel that does not get as far as n5_safe_early().
+ * The mark "stop in the bootloader" is in IMEM from the first moment on.
+ * With n5_safe.wdt=1 the SoC watchdog runs as well from late_initcall on: a work item visits one CPU after the other and feeds it.
+ * When a CPU does not answer, the bark interrupt goes to the next one, which panics (bootloader). The bite is
+ * the last resort and may come up in the boot partition instead. Off during system suspend.
  */
 #include <linux/delay.h>
 #include <linux/hrtimer.h>
 #include <linux/init.h>
 #include <linux/io.h>
+#include <linux/interrupt.h>
 #include <linux/module.h>
+#include <linux/of.h>
+#include <linux/of_address.h>
+#include <linux/of_irq.h>
+#include <linux/suspend.h>
+#include <linux/workqueue.h>
 #include <linux/panic.h>
 #include <linux/reboot.h>
 
@@ -82,6 +90,85 @@ static int __init n5_safe_start(void)
 	return 0;
 }
 early_initcall(n5_safe_start);
+
+#define WDT_HZ 32765
+static void __iomem *wdt;
+static bool use_wdt;	/* n5_safe.wdt=1; not tested on the phone yet */
+module_param_named(wdt, use_wdt, bool, 0444);
+static int bark;
+static void n5_wdt_visit(struct work_struct *w);
+static DECLARE_DELAYED_WORK(wdt_work, n5_wdt_visit);
+
+static unsigned int n5_next_cpu(unsigned int cpu)
+{
+	cpu = cpumask_next(cpu, cpu_online_mask);
+	return cpu < nr_cpu_ids ? cpu : cpumask_first(cpu_online_mask);
+}
+
+static void n5_wdt_visit(struct work_struct *w)
+{
+	unsigned int next;
+
+	writel(1, wdt + 0x4);
+	cpus_read_lock();
+	next = n5_next_cpu(raw_smp_processor_id());
+	irq_set_affinity(bark, cpumask_of(n5_next_cpu(next)));
+	queue_delayed_work_on(next, system_highpri_wq, &wdt_work, 3 * HZ);
+	cpus_read_unlock();
+}
+
+static irqreturn_t n5_wdt_bark(int irq, void *d)
+{
+	writel(1, wdt + 0x4);
+	writel(MARK, mark);
+	panic("n5_safe: a CPU is stuck (watchdog bark)");
+	return IRQ_HANDLED;
+}
+
+static void n5_wdt_start(void)
+{
+	writel(0, wdt + 0x8);
+	writel(1, wdt + 0x4);
+	writel(18 * WDT_HZ, wdt + 0x10);
+	writel(31 * WDT_HZ, wdt + 0x14);
+	writel(1, wdt + 0x8);
+	queue_delayed_work(system_highpri_wq, &wdt_work, 0);
+}
+
+static int n5_wdt_pm(struct notifier_block *nb, unsigned long ev, void *d)
+{
+	if (ev == PM_SUSPEND_PREPARE) {
+		cancel_delayed_work_sync(&wdt_work);
+		writel(0, wdt + 0x8);
+	} else if (ev == PM_POST_SUSPEND) {
+		n5_wdt_start();
+	}
+	return NOTIFY_DONE;
+}
+static struct notifier_block wdt_pm_nb = { .notifier_call = n5_wdt_pm };
+
+static int __init n5_wdt_init(void)
+{
+	struct device_node *np;
+
+	if (!limit || !use_wdt)
+		return 0;
+	np = of_find_compatible_node(NULL, NULL, "qcom,kpss-wdt");
+	if (!np)
+		return -ENODEV;
+	wdt = of_iomap(np, 0);
+	bark = irq_of_parse_and_map(np, 0);
+	of_node_put(np);
+	if (!wdt || !bark || request_irq(bark, n5_wdt_bark, IRQF_NOBALANCING, "n5_wdt", NULL)) {
+		pr_err("n5_safe: no watchdog\n");
+		return -ENODEV;
+	}
+	register_pm_notifier(&wdt_pm_nb);
+	n5_wdt_start();
+	pr_info("n5_safe: watchdog on, bark irq %d\n", bark);
+	return 0;
+}
+late_initcall(n5_wdt_init);
 
 static int __init n5_safe_hang(void)
 {

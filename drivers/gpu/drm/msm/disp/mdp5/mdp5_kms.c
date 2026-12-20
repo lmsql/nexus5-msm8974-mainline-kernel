@@ -259,6 +259,8 @@ static int mdp5_disable(struct mdp5_kms *mdp5_kms)
 {
 	DBG("");
 
+	mdp5_irq_suspend(mdp5_kms);
+
 	mdp5_kms->enable_count--;
 	WARN_ON(mdp5_kms->enable_count < 0);
 
@@ -288,6 +290,8 @@ static int mdp5_enable(struct mdp5_kms *mdp5_kms)
 	clk_prepare_enable(mdp5_kms->lut_clk);
 	clk_prepare_enable(mdp5_kms->tbu_clk);
 	clk_prepare_enable(mdp5_kms->tbu_rt_clk);
+
+	mdp5_irq_resume(mdp5_kms);
 
 	return 0;
 }
@@ -855,6 +859,7 @@ static int mdp5_dev_probe(struct platform_device *pdev)
 	mdp5_kms->pdev = pdev;
 
 	spin_lock_init(&mdp5_kms->resource_lock);
+	spin_lock_init(&mdp5_kms->irq_lock);
 
 	mdp5_kms->mmio = msm_ioremap(pdev, "mdp_phys");
 	if (IS_ERR(mdp5_kms->mmio))

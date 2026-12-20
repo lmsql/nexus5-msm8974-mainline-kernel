@@ -15,9 +15,44 @@
 void mdp5_set_irqmask(struct mdp_kms *mdp_kms, uint32_t irqmask,
 		uint32_t old_irqmask)
 {
-	mdp5_write(to_mdp5_kms(mdp_kms), REG_MDP5_INTR_CLEAR,
-		   irqmask ^ (irqmask & old_irqmask));
-	mdp5_write(to_mdp5_kms(mdp_kms), REG_MDP5_INTR_EN, irqmask);
+	struct mdp5_kms *mdp5_kms = to_mdp5_kms(mdp_kms);
+	unsigned long flags;
+
+	/* clocks off: mdp5_irq_resume() writes cur_irq_mask later */
+	spin_lock_irqsave(&mdp5_kms->irq_lock, flags);
+	if (mdp5_kms->irq_on) {
+		mdp5_write(mdp5_kms, REG_MDP5_INTR_CLEAR,
+			   irqmask ^ (irqmask & old_irqmask));
+		mdp5_write(mdp5_kms, REG_MDP5_INTR_EN, irqmask);
+	}
+	spin_unlock_irqrestore(&mdp5_kms->irq_lock, flags);
+}
+
+/* Called with the clocks on, right after they come on / right before they go off */
+void mdp5_irq_resume(struct mdp5_kms *mdp5_kms)
+{
+	unsigned long flags;
+
+	spin_lock_irqsave(&mdp5_kms->irq_lock, flags);
+	mdp5_write(mdp5_kms, REG_MDP5_INTR_CLEAR, 0xffffffff);
+	mdp5_write(mdp5_kms, REG_MDP5_INTR_EN, mdp5_kms->base.cur_irq_mask);
+	mdp5_kms->irq_on = true;
+	spin_unlock_irqrestore(&mdp5_kms->irq_lock, flags);
+}
+
+void mdp5_irq_suspend(struct mdp5_kms *mdp5_kms)
+{
+	struct msm_kms *kms = &mdp5_kms->base.base;
+	unsigned long flags;
+
+	spin_lock_irqsave(&mdp5_kms->irq_lock, flags);
+	mdp5_kms->irq_on = false;
+	mdp5_write(mdp5_kms, REG_MDP5_INTR_EN, 0);
+	mdp5_write(mdp5_kms, REG_MDP5_INTR_CLEAR, 0xffffffff);
+	spin_unlock_irqrestore(&mdp5_kms->irq_lock, flags);
+	/* a handler that saw irq_on still set may be in the registers */
+	if (kms->irq_requested)
+		synchronize_irq(kms->irq);
 }
 
 static void mdp5_irq_error_handler(struct mdp_irq *irq, uint32_t irqstatus)
@@ -82,6 +117,9 @@ irqreturn_t mdp5_irq(struct msm_kms *kms)
 	struct drm_device *dev = mdp5_kms->dev;
 	struct drm_crtc *crtc;
 	uint32_t status, enable;
+
+	if (!READ_ONCE(mdp5_kms->irq_on))
+		return IRQ_HANDLED;
 
 	enable = mdp5_read(mdp5_kms, REG_MDP5_INTR_EN);
 	status = mdp5_read(mdp5_kms, REG_MDP5_INTR_STATUS) & enable;
