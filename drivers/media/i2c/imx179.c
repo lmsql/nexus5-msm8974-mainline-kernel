@@ -135,6 +135,8 @@ struct imx179 {
 	struct v4l2_ctrl_handler ctrls;
 	struct v4l2_ctrl *exposure;
 	struct v4l2_ctrl *gain;
+	struct v4l2_ctrl *hblank;
+	struct v4l2_ctrl *vblank;
 	const struct imx179_mode *mode;
 	bool streaming;
 };
@@ -174,6 +176,16 @@ static int imx179_write_regs(struct imx179 *imx179,
 }
 
 #define IMX179_REG_GROUP_HOLD	0x0104
+#define IMX179_REG_FRAME_LENGTH	0x0340
+#define IMX179_EXPOSURE_MARGIN	4
+#define IMX179_PIXEL_RATE	(IMX179_LINK_FREQ * 2 * IMX179_LANES / IMX179_BPP)
+
+static int imx179_write16(struct imx179 *imx179, unsigned int reg, unsigned int val)
+{
+	int ret = regmap_write(imx179->regmap, reg, val >> 8);
+
+	return ret ? ret : regmap_write(imx179->regmap, reg + 1, val & 0xff);
+}
 
 static int imx179_set_ctrl(struct v4l2_ctrl *ctrl)
 {
@@ -181,7 +193,25 @@ static int imx179_set_ctrl(struct v4l2_ctrl *ctrl)
 					     struct imx179, ctrls);
 	int ret = 0;
 
+	/* The longest exposure depends on the frame length. */
+	if (ctrl->id == V4L2_CID_VBLANK) {
+		int max = imx179->mode->height + ctrl->val - IMX179_EXPOSURE_MARGIN;
+
+		ret = __v4l2_ctrl_modify_range(imx179->exposure, 1, max, 1,
+					       min(2500, max));
+		if (ret)
+			return ret;
+	}
+
+	/* The sensor has no power before the stream starts; s_stream
+	 * writes all current values. */
+	if (!imx179->streaming)
+		return 0;
+
 	switch (ctrl->id) {
+	case V4L2_CID_VBLANK:
+		return imx179_write16(imx179, IMX179_REG_FRAME_LENGTH,
+				      imx179->mode->height + ctrl->val);
 	case V4L2_CID_EXPOSURE:
 	case V4L2_CID_ANALOGUE_GAIN:
 		/* Vendor method (camd): wrap the register pair in
@@ -264,15 +294,26 @@ static int imx179_set_fmt(struct v4l2_subdev *sd,
 	if (i == ARRAY_SIZE(imx179_modes))
 		i = 0;
 	mode = &imx179_modes[i];
-	imx179->mode = mode;
 
 	mf->code = MEDIA_BUS_FMT_SBGGR10_1X10;
 	mf->width = mode->width;
 	mf->height = mode->height;
 	mf->field = V4L2_FIELD_NONE;
 	mf->colorspace = V4L2_COLORSPACE_RAW;
-	v4l2_ctrl_s_ctrl(imx179->exposure, 2500);
-	v4l2_ctrl_s_ctrl(imx179->gain, 0xe0);
+	if (fmt->which == V4L2_SUBDEV_FORMAT_TRY)
+		return 0;
+
+	if (imx179->streaming)
+		return -EBUSY;
+
+	imx179->mode = mode;
+	v4l2_ctrl_modify_range(imx179->hblank, mode->hmax - mode->width,
+			       mode->hmax - mode->width, 1,
+			       mode->hmax - mode->width);
+	v4l2_ctrl_modify_range(imx179->vblank, mode->vmax - mode->height,
+			       0xffff - mode->height, 1,
+			       mode->vmax - mode->height);
+	v4l2_ctrl_s_ctrl(imx179->vblank, mode->vmax - mode->height);
 	return 0;
 }
 
@@ -288,6 +329,22 @@ static int imx179_get_fmt(struct v4l2_subdev *sd,
 	fmt->format.field = V4L2_FIELD_NONE;
 	fmt->format.colorspace = V4L2_COLORSPACE_RAW;
 	return 0;
+}
+
+static int imx179_get_selection(struct v4l2_subdev *sd,
+				struct v4l2_subdev_state *state,
+				struct v4l2_subdev_selection *sel)
+{
+	/* Both modes read the whole array, the small one with 2x2 binning. */
+	switch (sel->target) {
+	case V4L2_SEL_TGT_NATIVE_SIZE:
+	case V4L2_SEL_TGT_CROP_BOUNDS:
+	case V4L2_SEL_TGT_CROP_DEFAULT:
+	case V4L2_SEL_TGT_CROP:
+		sel->r = (struct v4l2_rect){ 0, 0, 3280, 2464 };
+		return 0;
+	}
+	return -EINVAL;
 }
 
 static int imx179_s_stream(struct v4l2_subdev *sd, int on)
@@ -310,8 +367,11 @@ static int imx179_s_stream(struct v4l2_subdev *sd, int on)
 		 * reset exposure/gain to their defaults. Write the
 		 * registers directly (v4l2_ctrl_s_ctrl() would be a
 		 * no-op for the unchanged current values). */
-		ret = regmap_write(imx179->regmap, IMX179_REG_EXPOSURE,
-				   imx179->exposure->cur.val >> 8);
+		ret = imx179_write16(imx179, IMX179_REG_FRAME_LENGTH,
+				     imx179->mode->height + imx179->vblank->cur.val);
+		if (!ret)
+			ret = regmap_write(imx179->regmap, IMX179_REG_EXPOSURE,
+					   imx179->exposure->cur.val >> 8);
 		if (!ret)
 			ret = regmap_write(imx179->regmap,
 					   IMX179_REG_EXPOSURE + 1,
@@ -360,6 +420,7 @@ static const struct v4l2_subdev_pad_ops imx179_pad_ops = {
 	.enum_frame_size = imx179_enum_frame_size,
 	.set_fmt = imx179_set_fmt,
 	.get_fmt = imx179_get_fmt,
+	.get_selection = imx179_get_selection,
 };
 
 static const struct v4l2_subdev_ops imx179_subdev_ops = {
@@ -406,6 +467,7 @@ static int imx179_check_id(struct imx179 *imx179)
 static int imx179_probe(struct i2c_client *client)
 {
 	struct imx179 *imx179;
+	struct v4l2_fwnode_device_properties props;
 	struct v4l2_ctrl *ctrl;
 	int ret;
 
@@ -447,11 +509,31 @@ static int imx179_probe(struct i2c_client *client)
 	 * at stream start (balanced s_power via the ->powered guard). */
 	imx179_s_power(&imx179->sd, 0);
 
-	v4l2_ctrl_handler_init(&imx179->ctrls, 3);
+	v4l2_ctrl_handler_init(&imx179->ctrls, 8);
 	imx179->exposure = v4l2_ctrl_new_std(&imx179->ctrls, &imx179_ctrl_ops,
-					    V4L2_CID_EXPOSURE, 1, 2504, 1, 2500);
+					    V4L2_CID_EXPOSURE, 1,
+					    imx179->mode->vmax - IMX179_EXPOSURE_MARGIN, 1,
+					    imx179->mode->vmax - IMX179_EXPOSURE_MARGIN);
 	imx179->gain = v4l2_ctrl_new_std(&imx179->ctrls, &imx179_ctrl_ops,
-					V4L2_CID_ANALOGUE_GAIN, 0, 1023, 1, 0xe0);
+					V4L2_CID_ANALOGUE_GAIN, 0, 0xe0, 1, 0xe0);
+	v4l2_ctrl_new_std(&imx179->ctrls, &imx179_ctrl_ops, V4L2_CID_PIXEL_RATE,
+			  IMX179_PIXEL_RATE, IMX179_PIXEL_RATE, 1, IMX179_PIXEL_RATE);
+	imx179->hblank = v4l2_ctrl_new_std(&imx179->ctrls, &imx179_ctrl_ops,
+			V4L2_CID_HBLANK,
+			imx179->mode->hmax - imx179->mode->width,
+			imx179->mode->hmax - imx179->mode->width, 1,
+			imx179->mode->hmax - imx179->mode->width);
+	if (imx179->hblank)
+		imx179->hblank->flags |= V4L2_CTRL_FLAG_READ_ONLY;
+	imx179->vblank = v4l2_ctrl_new_std(&imx179->ctrls, &imx179_ctrl_ops,
+			V4L2_CID_VBLANK,
+			imx179->mode->vmax - imx179->mode->height,
+			0xffff - imx179->mode->height, 1,
+			imx179->mode->vmax - imx179->mode->height);
+	ret = v4l2_fwnode_device_parse(&client->dev, &props);
+	if (!ret)
+		v4l2_ctrl_new_fwnode_properties(&imx179->ctrls, &imx179_ctrl_ops,
+						&props);
 	{
 		static const s64 link_freq_menu[] = {
 			IMX179_LINK_FREQ,
