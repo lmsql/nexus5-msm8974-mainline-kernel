@@ -682,12 +682,12 @@ static int imx179_power_probe(struct platform_device *pdev)
 		return dev_err_probe(dev, PTR_ERR(pwr->reset_gpio),
 				     "failed to get reset gpio\n");
 
-	pwr->vana_gpio = devm_gpiod_get(dev, "vana", GPIOD_OUT_HIGH);
+	pwr->vana_gpio = devm_gpiod_get(dev, "vana", GPIOD_OUT_LOW);
 	if (IS_ERR(pwr->vana_gpio))
 		return dev_err_probe(dev, PTR_ERR(pwr->vana_gpio),
 				     "failed to get vana gpio\n");
 
-	pwr->vio_gpio = devm_gpiod_get(dev, "vio", GPIOD_OUT_HIGH);
+	pwr->vio_gpio = devm_gpiod_get(dev, "vio", GPIOD_OUT_LOW);
 	if (IS_ERR(pwr->vio_gpio))
 		return dev_err_probe(dev, PTR_ERR(pwr->vio_gpio),
 				     "failed to get vio gpio\n");
