@@ -1157,6 +1157,10 @@
 		};
 	};
 
+	/*
+	 * From 70 C the CPU steps down to 960 MHz (state 8) and no further: the steps below save little, their
+	 * voltage is nearly the same, and a warm camera would hold it at 300 MHz. From 80 C: the slowest step.
+	 */
 	thermal-zones {
 		cpu0-thermal {
 			trips {
@@ -1164,7 +1168,7 @@
 				cpu_slow0: trip2 { temperature = <80000>; hysteresis = <5000>; type = "passive"; };
 			};
 			cooling-maps {
-				map0 { trip = <&cpu_alert0>; cooling-device = <&cpu0 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>; };
+				map0 { trip = <&cpu_alert0>; cooling-device = <&cpu0 0 8>; };
 				map1 { trip = <&cpu_slow0>; cooling-device = <&cpu0 13 13>; };
 			};
 		};
@@ -1174,7 +1178,7 @@
 				cpu_slow1: trip2 { temperature = <80000>; hysteresis = <5000>; type = "passive"; };
 			};
 			cooling-maps {
-				map0 { trip = <&cpu_alert1>; cooling-device = <&cpu0 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>; };
+				map0 { trip = <&cpu_alert1>; cooling-device = <&cpu0 0 8>; };
 				map1 { trip = <&cpu_slow1>; cooling-device = <&cpu0 13 13>; };
 			};
 		};
@@ -1184,7 +1188,7 @@
 				cpu_slow2: trip2 { temperature = <80000>; hysteresis = <5000>; type = "passive"; };
 			};
 			cooling-maps {
-				map0 { trip = <&cpu_alert2>; cooling-device = <&cpu0 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>; };
+				map0 { trip = <&cpu_alert2>; cooling-device = <&cpu0 0 8>; };
 				map1 { trip = <&cpu_slow2>; cooling-device = <&cpu0 13 13>; };
 			};
 		};
@@ -1194,7 +1198,7 @@
 				cpu_slow3: trip2 { temperature = <80000>; hysteresis = <5000>; type = "passive"; };
 			};
 			cooling-maps {
-				map0 { trip = <&cpu_alert3>; cooling-device = <&cpu0 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>; };
+				map0 { trip = <&cpu_alert3>; cooling-device = <&cpu0 0 8>; };
 				map1 { trip = <&cpu_slow3>; cooling-device = <&cpu0 13 13>; };
 			};
 		};
