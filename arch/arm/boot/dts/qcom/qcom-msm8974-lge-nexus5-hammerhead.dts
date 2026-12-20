@@ -556,9 +556,11 @@
 	regulators-0 {
 		compatible = "qcom,rpm-pm8841-regulators";
 
+		/* VDD_MEM: hold the boot value, nothing else here votes for it */
 		pm8841_s1: s1 {
-			regulator-min-microvolt = <675000>;
+			regulator-min-microvolt = <1050000>;
 			regulator-max-microvolt = <1050000>;
+			regulator-always-on;
 		};
 
 		pm8841_s3: s3 {

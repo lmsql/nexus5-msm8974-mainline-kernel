@@ -60,6 +60,8 @@ struct rpmpd {
 	unsigned int max_state;
 	__le32 key;
 	bool state_synced;
+	/* never vote below this corner, in either set, and never drop the rail */
+	const unsigned int floor;
 };
 
 struct rpmpd_desc {
@@ -235,6 +237,7 @@ static struct rpmpd cx_s2b_corner = {
 	.res_type = RPMPD_SMPB,
 	.res_id = 2,
 	.key = KEY_CORNER,
+	.floor = MAX_CORNER_RPMPD_STATE,
 };
 
 static struct rpmpd cx_s2b_corner_ao = {
@@ -244,6 +247,7 @@ static struct rpmpd cx_s2b_corner_ao = {
 	.res_type = RPMPD_SMPB,
 	.res_id = 2,
 	.key = KEY_CORNER,
+	.floor = MAX_CORNER_RPMPD_STATE,
 };
 
 static struct rpmpd cx_s2b_vfc = {
@@ -1016,13 +1020,13 @@ static int rpmpd_aggregate_corner(struct rpmpd *pd)
 		to_active_sleep(peer, peer->corner, &peer_active_corner,
 				&peer_sleep_corner);
 
-	active_corner = max(this_active_corner, peer_active_corner);
+	active_corner = max3(this_active_corner, peer_active_corner, pd->floor);
 
 	ret = rpmpd_send_corner(pd, QCOM_SMD_RPM_ACTIVE_STATE, active_corner);
 	if (ret)
 		return ret;
 
-	sleep_corner = max(this_sleep_corner, peer_sleep_corner);
+	sleep_corner = max3(this_sleep_corner, peer_sleep_corner, pd->floor);
 
 	return rpmpd_send_corner(pd, QCOM_SMD_RPM_SLEEP_STATE, sleep_corner);
 }
@@ -1053,7 +1057,7 @@ static int rpmpd_power_off(struct generic_pm_domain *domain)
 
 	mutex_lock(&rpmpd_lock);
 
-	ret = rpmpd_send_enable(pd, false);
+	ret = pd->floor ? 0 : rpmpd_send_enable(pd, false);
 	if (!ret)
 		pd->enabled = false;
 
@@ -1129,6 +1133,15 @@ static int rpmpd_probe(struct platform_device *pdev)
 		pm_genpd_init(&rpmpds[i]->pd, NULL, true);
 
 		data->domains[i] = &rpmpds[i]->pd;
+
+		if (rpmpds[i]->floor) {
+			int ret = rpmpd_send_enable(rpmpds[i], true);
+
+			if (!ret)
+				ret = rpmpd_aggregate_corner(rpmpds[i]);
+			dev_info(&pdev->dev, "%s: floor corner %u, ret %d\n",
+				 rpmpds[i]->pd.name, rpmpds[i]->floor, ret);
+		}
 	}
 
 	/* Add subdomains */
