@@ -210,8 +210,14 @@ static int imx179_set_ctrl(struct v4l2_ctrl *ctrl)
 
 	switch (ctrl->id) {
 	case V4L2_CID_VBLANK:
-		return imx179_write16(imx179, IMX179_REG_FRAME_LENGTH,
-				      imx179->mode->height + ctrl->val);
+		/* Both bytes must arrive together too: a frame that saw
+		 * half of a new length ran for 1.8 s. */
+		ret = regmap_write(imx179->regmap, IMX179_REG_GROUP_HOLD, 1);
+		if (!ret)
+			ret = imx179_write16(imx179, IMX179_REG_FRAME_LENGTH,
+					     imx179->mode->height + ctrl->val);
+		regmap_write(imx179->regmap, IMX179_REG_GROUP_HOLD, 0);
+		return ret;
 	case V4L2_CID_EXPOSURE:
 	case V4L2_CID_ANALOGUE_GAIN:
 		/* Vendor method (camd): wrap the register pair in
