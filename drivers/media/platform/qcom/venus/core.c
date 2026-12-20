@@ -381,6 +381,9 @@ static void venus_unreserve_iova_region(struct device *dev, struct dma_iova_stat
 {
 	unsigned int i;
 
+	if (!state)
+		return;
+
 	for (i = 0; dma_iova_size(&state[i]); i++)
 		dma_iova_free(dev, &state[i]);
 }
@@ -393,6 +396,10 @@ static int venus_reserve_iova_region(struct device *dev, struct dma_iova_state *
 	struct dma_iova_state *state;
 	unsigned int count = 0;
 	int ret = -ENOMEM;
+
+	/* Physical addresses: nothing to keep free */
+	if (!device_iommu_mapped(dev))
+		return 0;
 
 	state = devm_kcalloc(dev, BITS_PER_TYPE(dma_addr_t) + 1, sizeof(*state), GFP_KERNEL);
 	if (!state)
@@ -747,6 +754,73 @@ static const struct venus_resources msm8916_res = {
 	.vmem_addr = 0,
 	.dma_mask = 0xddc00000 - 1,
 	.fwname = "qcom/venus-1.8/venus.mbn",
+	.dec_codec_blacklist = HFI_VIDEO_CODEC_HEVC | HFI_VIDEO_CODEC_SPARK,
+	.enc_codec_blacklist = HFI_VIDEO_CODEC_HEVC,
+	.dec_nodename = "video-decoder",
+	.enc_nodename = "video-encoder",
+};
+
+/*
+ * MSM8974 (v2): the numbers of the 3.4 kernel. 465 MHz is left out, it wants a higher voltage of
+ * the digital rail. 244800 macroblocks a second are 1080p at 30.
+ */
+static const struct freq_tbl msm8974_freq_table[] = {
+	{ 489600, 266670000 },
+	{ 244800, 133330000 },
+};
+
+static const struct reg_val msm8974_reg_preset[] = {
+	{ 0x80004, 0x00000001 },
+	{ 0x80070, 0x00011fff },
+	{ 0x80074, 0x000000a4 },
+	{ 0x800a8, 0x00001fff },
+	{ 0x80124, 0x00000003 },
+	{ 0xe0020, 0x05555556 },
+	{ 0xe0024, 0x00000000 },
+};
+
+/* DDR and OCMEM votes added: without OCMEM all of it goes to the DDR */
+static const struct bw_tbl msm8974_bw_table_enc[] = {
+	{ 489000, 3488000, 2672000, 0, 0 },
+	{ 244800, 1744000, 1336000, 0, 0 },
+	{ 110400,  778000, 1336000, 0, 0 },
+	{  36000,  258000, 1336000, 0, 0 },
+};
+
+static const struct bw_tbl msm8974_bw_table_dec[] = {
+	{ 489000, 3752000, 1644000, 0, 0 },
+	{ 244800, 1876000,  822000, 0, 0 },
+	{ 110400,  992000,  822000, 0, 0 },
+	{  36000,  384000,  822000, 0, 0 },
+};
+
+static const struct venus_resources msm8974_res = {
+	.freq_tbl = msm8974_freq_table,
+	.freq_tbl_size = ARRAY_SIZE(msm8974_freq_table),
+	.bw_tbl_enc = msm8974_bw_table_enc,
+	.bw_tbl_enc_size = ARRAY_SIZE(msm8974_bw_table_enc),
+	.bw_tbl_dec = msm8974_bw_table_dec,
+	.bw_tbl_dec_size = ARRAY_SIZE(msm8974_bw_table_dec),
+	.reg_tbl = msm8974_reg_preset,
+	.reg_tbl_size = ARRAY_SIZE(msm8974_reg_preset),
+	.clks = { "core", "iface", "bus", "mem", },
+	.clks_num = 4,
+	.max_load = 489600,
+	.hfi_version = HFI_VERSION_1XX,
+	.vmem_id = VIDC_RESOURCE_NONE,
+	.vmem_size = 0,
+	.vmem_addr = 0,
+	.dma_mask = 0x80000000 - 1,
+	/*
+	 * Everything below 1 GiB belongs to the firmware and to protected content, what the driver
+	 * hands over lies above ("vidc-ns-map" of the 3.4 kernel). There is no IOMMU here, so this
+	 * holds for physical addresses: the CMA area has to be above 1 GiB.
+	 */
+	.cp_start = 0,
+	.cp_size = 0x40000000,
+	.cp_nonpixel_start = 0x1000000,
+	.cp_nonpixel_size = 0x24800000,
+	.fwname = "qcom/msm8974/venus.mdt",
 	.dec_codec_blacklist = HFI_VIDEO_CODEC_HEVC | HFI_VIDEO_CODEC_SPARK,
 	.enc_codec_blacklist = HFI_VIDEO_CODEC_HEVC,
 	.dec_nodename = "video-decoder",
@@ -1233,6 +1307,7 @@ static const struct venus_resources qcm2290_res = {
 static const struct of_device_id venus_dt_match[] = {
 	{ .compatible = "qcom,msm8916-venus", .data = &msm8916_res, },
 	{ .compatible = "qcom,msm8939-venus", .data = &msm8939_res, },
+	{ .compatible = "qcom,msm8974-venus", .data = &msm8974_res, },
 	{ .compatible = "qcom,msm8996-venus", .data = &msm8996_res, },
 	{ .compatible = "qcom,msm8998-venus", .data = &msm8998_res, },
 	{ .compatible = "qcom,qcm2290-venus", .data = &qcm2290_res, },

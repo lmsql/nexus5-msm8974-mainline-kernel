@@ -1278,3 +1278,7 @@
 		opp-hz = /bits/ 64 <450000000>;
 	};
 };
+
+&venus {
+	status = "okay";
+};
