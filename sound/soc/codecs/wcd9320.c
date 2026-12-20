@@ -148,6 +148,12 @@ struct wcd_slim_codec_dai_data {
 	bool stream_up;
 	struct list_head slim_ch_list;
 	struct slim_stream_config sconfig;
+	/*
+	 * The channels of sconfig. Never freed: the route can be powered down
+	 * and up again (headphones plugged in) while the stream stays open, and
+	 * the next trigger uses them without a new hw_params.
+	 */
+	unsigned int chs[MAX(WCD9320_RX_MAX, WCD9320_TX_MAX)];
 	struct slim_stream_runtime *sruntime;
 };
 
@@ -839,20 +845,6 @@ static void wcd9320_codec_enable_int_port(struct wcd_slim_codec_dai_data *dai,
 static int taiko_codec_enable_slimrx(struct snd_soc_dapm_widget *w,
 	struct snd_kcontrol *kcontrol, int event)
 {
-	struct snd_soc_component *comp = snd_soc_dapm_to_component(w->dapm);
-	struct wcd9320_codec *wcd = snd_soc_component_get_drvdata(comp);
-	struct wcd_slim_codec_dai_data *dai = &wcd->dai[w->shift];
-
-	switch (event) {
-	case SND_SOC_DAPM_POST_PMU:
-		;// wcd9320_codec_enable_int_port(dai, comp);
-		break;
-	case SND_SOC_DAPM_POST_PMD:
-		kfree(dai->sconfig.chs);
-		dai->sconfig.chs = NULL;
-		break;
-	}
-
 	return 0;
 }
 
@@ -1509,15 +1501,6 @@ static int taiko_codec_enable_anc_ear(struct snd_soc_dapm_widget *w,
 static int taiko_codec_enable_slimtx(struct snd_soc_dapm_widget *w,
 	struct snd_kcontrol *kcontrol, int event)
 {
-	struct snd_soc_component *comp = snd_soc_dapm_to_component(w->dapm);
-	struct wcd9320_codec *wcd = snd_soc_component_get_drvdata(comp);
-	struct wcd_slim_codec_dai_data *dai = &wcd->dai[w->shift];
-
-	if (event == SND_SOC_DAPM_POST_PMD) {
-		kfree(dai->sconfig.chs);
-		dai->sconfig.chs = NULL;
-	}
-
 	return 0;
 }
 
@@ -2452,7 +2435,7 @@ static int wcd9320_slim_set_hw_params(struct wcd9320_codec *wcd,
 	struct slim_stream_config *cfg = &dai_data->sconfig;
 	struct wcd9320_slim_ch *ch;
 	u16 payload = 0;
-	int ret, i;
+	int ret;
 
 	cfg->ch_count = 0;
 	cfg->direction = direction;
@@ -2460,21 +2443,17 @@ static int wcd9320_slim_set_hw_params(struct wcd9320_codec *wcd,
 
 	/* Configure slave interface device */
 	list_for_each_entry(ch, slim_ch_list, list) {
+		if (cfg->ch_count == ARRAY_SIZE(dai_data->chs))
+			break;
+		dai_data->chs[cfg->ch_count] = ch->ch_num;
 		cfg->ch_count++;
 		payload |= 1 << ch->shift;
 		cfg->port_mask |= BIT(ch->port);
 	}
 
-	kfree(cfg->chs);
-	cfg->chs = kcalloc(cfg->ch_count, sizeof(unsigned int), GFP_KERNEL);
-	if (!cfg->chs)
-		return -ENOMEM;
+	cfg->chs = dai_data->chs;
 
-	i = 0;
 	list_for_each_entry(ch, slim_ch_list, list) {
-		cfg->chs[i++] = ch->ch_num;
-
-
 		if (direction == SNDRV_PCM_STREAM_PLAYBACK) {
 			/* write to interface device */
 			ret = regmap_write(wcd->if_regmap,
@@ -2541,8 +2520,6 @@ static int wcd9320_slim_set_hw_params(struct wcd9320_codec *wcd,
 
 err:
 	dev_err(wcd->dev, "Error Setting slim hw params\n");
-	kfree(cfg->chs);
-	cfg->chs = NULL;
 
 	return ret;
 }
