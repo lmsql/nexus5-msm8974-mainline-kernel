@@ -276,6 +276,9 @@
 
 &camss {
 	status = "okay";
+	/* The clock controller also feeds the display and the GPU: it must not
+	 * wait for the camera drivers before it lets power domains go. */
+	post-init-providers = <&mmcc>;
 	vdda-supply = <&pm8941_l12>;
 
 	ports {
@@ -302,6 +305,9 @@
 
 &cci {
 	status = "okay";
+	/* The clock controller also feeds the display and the GPU: it must not
+	 * wait for the camera drivers before it lets power domains go. */
+	post-init-providers = <&mmcc>;
 };
 
 &cci_i2c0 {
@@ -349,6 +355,9 @@
 	clock-frequency = <100000>;
 
 	mt9m114: camera-sensor@48 {
+		/* The clock controller also feeds the display and the GPU: it must not
+		 * wait for the camera drivers before it lets power domains go. */
+		post-init-providers = <&mmcc>;
 		compatible = "onnn,mt9m114";
 		reg = <0x48>;
 
@@ -384,6 +393,9 @@
 	};
 
 	cam_power: camera-power {
+		/* The clock controller also feeds the display and the GPU: it must not
+		 * wait for the camera drivers before it lets power domains go. */
+		post-init-providers = <&mmcc>;
 		compatible = "sony,imx179-cam-power";
 		regulator-name = "imx179-cam-power";
 		regulator-min-microvolt = <2850000>;
