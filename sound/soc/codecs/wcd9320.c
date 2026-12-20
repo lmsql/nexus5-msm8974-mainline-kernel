@@ -663,7 +663,7 @@ static int taiko_mad_input_get(struct snd_kcontrol *kcontrol, struct snd_ctl_ele
 
 static int taiko_mad_input_put(struct snd_kcontrol *kcontrol, struct snd_ctl_elem_value *ucontrol)
 {
-	printk("%s unimplemented\n", __FUNCTION__);
+	printk_once(KERN_INFO "%s unimplemented\n", __FUNCTION__);
 	return 0;
 }
 
@@ -924,7 +924,7 @@ static int taiko_hphr_dac_event(struct snd_soc_dapm_widget *w,
 static int taiko_codec_enable_lineout(struct snd_soc_dapm_widget *w,
 	struct snd_kcontrol *kcontrol, int event)
 {
-	printk("%s unimplemented\n", __FUNCTION__);
+	printk_once(KERN_INFO "%s unimplemented\n", __FUNCTION__);
 	return 0;
 }
 
@@ -958,7 +958,7 @@ static int taiko_codec_enable_dmic(struct snd_soc_dapm_widget *w,
 static int taiko_lineout_dac_event(struct snd_soc_dapm_widget *w,
 	struct snd_kcontrol *kcontrol, int event)
 {
-	printk("%s unimplemented\n", __FUNCTION__);
+	printk_once(KERN_INFO "%s unimplemented\n", __FUNCTION__);
 	return 0;
 }
 
@@ -1002,7 +1002,6 @@ static int taiko_codec_enable_interpolator(struct snd_soc_dapm_widget *w,
 {
 	struct snd_soc_component *comp = snd_soc_dapm_to_component(w->dapm);
 
-	printk("taiko_codec_enable_interpolator %d\n", w->shift);
 
 	switch (event) {
 	case SND_SOC_DAPM_PRE_PMU:
@@ -1013,7 +1012,6 @@ static int taiko_codec_enable_interpolator(struct snd_soc_dapm_widget *w,
 		break;
 	case SND_SOC_DAPM_POST_PMU:
 		/* apply the digital gain after the interpolator is enabled*/
-		printk("gain=%.2X\n", snd_soc_component_read(comp, rx_digital_gain_reg[w->shift]));
 		snd_soc_component_write(comp,
 				rx_digital_gain_reg[w->shift],
 				snd_soc_component_read(comp, rx_digital_gain_reg[w->shift]));
@@ -1102,7 +1100,7 @@ static int taiko_codec_enable_ldo_h(struct snd_soc_dapm_widget *w,
 static int __taiko_codec_enable_ldo_h(struct snd_soc_dapm_widget *w,
 	struct snd_kcontrol *kcontrol, int event)
 {
-	printk("%s unimplemented\n", __FUNCTION__);
+	printk_once(KERN_INFO "%s unimplemented\n", __FUNCTION__);
 	return 0;
 }
 
@@ -1455,7 +1453,7 @@ static int taiko_codec_enable_dec(struct snd_soc_dapm_widget *w,
 static int taiko_codec_enable_anc_hph(struct snd_soc_dapm_widget *w,
 	struct snd_kcontrol *kcontrol, int event)
 {
-	printk("%s unimplemented\n", __FUNCTION__);
+	printk_once(KERN_INFO "%s unimplemented\n", __FUNCTION__);
 	return 0;
 
 	struct snd_soc_component *comp = snd_soc_dapm_to_component(w->dapm);
@@ -1466,7 +1464,7 @@ static int taiko_codec_enable_anc_hph(struct snd_soc_dapm_widget *w,
 		ret = taiko_hph_pa_event(w, kcontrol, event);
 		if (w->shift == 4) {
 			//ret |= taiko_codec_enable_anc(w, kcontrol, event);
-			printk("%s:%d unimplemented\n", __FUNCTION__, __LINE__);
+			printk_once(KERN_INFO "%s:%d unimplemented\n", __FUNCTION__, __LINE__);
 			msleep(50);
 		}
 		break;
@@ -1485,7 +1483,7 @@ static int taiko_codec_enable_anc_hph(struct snd_soc_dapm_widget *w,
 			msleep(40);
 			snd_soc_component_update_bits(comp,
 					WCD9320_TX_7_MBHC_EN, 0x80, 00);
-			printk("%s:%d unimplemented\n", __FUNCTION__, __LINE__);
+			printk_once(KERN_INFO "%s:%d unimplemented\n", __FUNCTION__, __LINE__);
 			// ret |= taiko_codec_enable_anc(w, kcontrol, event);
 		}
 	case SND_SOC_DAPM_POST_PMD:
@@ -1498,7 +1496,7 @@ static int taiko_codec_enable_anc_hph(struct snd_soc_dapm_widget *w,
 static int taiko_codec_enable_anc_ear(struct snd_soc_dapm_widget *w,
 	struct snd_kcontrol *kcontrol, int event)
 {
-	printk("%s unimplemented\n", __FUNCTION__);
+	printk_once(KERN_INFO "%s unimplemented\n", __FUNCTION__);
 	return 0;
 }
 
@@ -1526,28 +1524,28 @@ static int taiko_codec_enable_slimtx(struct snd_soc_dapm_widget *w,
 static int taiko_codec_enable_slimvi_feedback(struct snd_soc_dapm_widget *w,
 	struct snd_kcontrol *kcontrol, int event)
 {
-	printk("%s unimplemented\n", __FUNCTION__);
+	printk_once(KERN_INFO "%s unimplemented\n", __FUNCTION__);
 	return 0;
 }
 
 static int taiko_codec_enable_mad(struct snd_soc_dapm_widget *w,
 	struct snd_kcontrol *kcontrol, int event)
 {
-	printk("%s unimplemented\n", __FUNCTION__);
+	printk_once(KERN_INFO "%s unimplemented\n", __FUNCTION__);
 	return 0;
 }
 
 static int taiko_codec_enable_aux_pga(struct snd_soc_dapm_widget *w,
 	struct snd_kcontrol *kcontrol, int event)
 {
-	printk("%s unimplemented\n", __FUNCTION__);
+	printk_once(KERN_INFO "%s unimplemented\n", __FUNCTION__);
 	return 0;
 }
 
 static int wcd9320_codec_enable_mclk(struct snd_soc_dapm_widget *w,
 				     struct snd_kcontrol *kc, int event)
 {
-	printk("%s unimplemented\n", __FUNCTION__);
+	printk_once(KERN_INFO "%s unimplemented\n", __FUNCTION__);
 	return 0;
 }
 
@@ -2363,14 +2361,12 @@ static int wcd9320_hw_params(struct snd_pcm_substream *substream,
 	u8 rx_mix_1_reg_1_val, rx_mix_1_reg_2_val;
 	int ret;
 
-	printk("taiko_hw_params\n");
 
 	do {
 		if (rate_index == ARRAY_SIZE(rates))
 			return -EINVAL;
 	} while (rate != rates[rate_index] && ++rate_index);
 
-	printk("taiko_hw_params rate_index=%d\n", rate_index);
 
 	/*
 	 * Configure the SLIMbus side here rather than in prepare. The slave
@@ -2415,7 +2411,6 @@ static int wcd9320_hw_params(struct snd_pcm_substream *substream,
 			rx_mix_1_reg_1_val = snd_soc_component_read(component, rx_mix_1_reg_1);
 			rx_mix_1_reg_2_val = snd_soc_component_read(component, rx_mix_1_reg_2);
 
-			printk("%.2X %.2X %.2X\n", rx_mix_1_reg_1_val, rx_mix_1_reg_2_val, rx_mix1_inp);
 
 			if (((rx_mix_1_reg_1_val & 0x0F) == rx_mix1_inp) ||
 				(((rx_mix_1_reg_1_val >> 4) & 0x0F) == rx_mix1_inp) ||
@@ -2423,8 +2418,6 @@ static int wcd9320_hw_params(struct snd_pcm_substream *substream,
 
 				rx_fs_reg = WCD9320_CDC_RX1_B5_CTL + 8 * j;
 
-				printk("%s: AIF_PB DAI(%d) connected to RX%u\n", __func__, dai->id, j + 1);
-				printk("%s: set RX%u sample rate to %u\n", __func__, j + 1, rate);
 
 				snd_soc_component_update_bits(component, rx_fs_reg, 0xE0, rate_index << 5);
 			}
@@ -2481,7 +2474,6 @@ static int wcd9320_slim_set_hw_params(struct wcd9320_codec *wcd,
 	list_for_each_entry(ch, slim_ch_list, list) {
 		cfg->chs[i++] = ch->ch_num;
 
-		printk("ch %d %d %d\n", ch->ch_num, ch->port, ch->shift);
 
 		if (direction == SNDRV_PCM_STREAM_PLAYBACK) {
 			/* write to interface device */
@@ -4102,7 +4094,6 @@ static int wcd9320_codec_probe(struct snd_soc_component *component)
 	struct wcd9320_codec *wcd = dev_get_drvdata(component->dev);
 	int i;
 
-	printk("wcd9320_codec_probe\n");
 
 	snd_soc_component_init_regmap(component, wcd->regmap);
 	/* Class-H Init*/
@@ -4247,7 +4238,6 @@ static int wcd9320_probe(struct wcd9320_codec *wcd)
 	int ret = devm_snd_soc_register_component(dev, &wcd9320_component_drv,
 					       wcd9320_slim_dais,
 					       ARRAY_SIZE(wcd9320_slim_dais));
-	printk("ret=%i\n", ret);
 	return ret;
 }
 
@@ -4432,7 +4422,7 @@ static int wcd9320_bring_up(struct wcd9320_codec *wcd)
 	regmap_read(rm, WCD9320_CHIP_ID_BYTE_2, &byte2);
 	regmap_read(rm, WCD9320_CHIP_ID_BYTE_3, &byte3);
 
-	printk("WCD9320 version %u %u, %u.%u.%u.%u\n", ctl, status, byte0, byte1, byte2, byte3);
+	pr_info("WCD9320 version %u %u, %u.%u.%u.%u\n", ctl, status, byte0, byte1, byte2, byte3);
 
 	return 0;
 }

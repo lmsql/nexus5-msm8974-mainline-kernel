@@ -45,6 +45,15 @@
 		};
 	};
 
+	headset {
+		compatible = "lge,hammerhead-headset";
+		detect-gpios = <&tlmm 65 GPIO_ACTIVE_LOW>;
+		key-gpios = <&tlmm 64 GPIO_ACTIVE_HIGH>;
+		mic-enable-gpios = <&pm8941_gpios 29 GPIO_ACTIVE_HIGH>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&headset_pins &headset_mic_en>;
+	};
+
 	clk_pwm: pwm {
 		compatible = "clk-pwm";
 		clocks = <&mmcc CAMSS_GP1_CLK>;
@@ -305,6 +314,16 @@
 };
 
 &pm8941_gpios {
+	headset_mic_en: headset-mic-en-state {
+		pins = "gpio29";
+		function = "normal";
+		output-high;
+		drive-push-pull;
+		bias-disable;
+		power-source = <PM8941_GPIO_S3>;
+		qcom,drive-strength = <PMIC_GPIO_STRENGTH_LOW>;
+	};
+
 	gpio_keys_pin_a: gpio-keys-active-state {
 		pins = "gpio2", "gpio3";
 		function = "normal";
@@ -606,6 +625,13 @@
 };
 
 &tlmm {
+	headset_pins: headset-state {
+		pins = "gpio64", "gpio65";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+	};
+
 	sdc1_on: sdc1-on-state {
 		clk-pins {
 			pins = "sdc1_clk";
