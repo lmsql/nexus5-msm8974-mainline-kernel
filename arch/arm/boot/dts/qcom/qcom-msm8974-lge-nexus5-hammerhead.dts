@@ -133,6 +133,9 @@
 		compatible = "maxim,max17048";
 		reg = <0x36>;
 
+		io-channels = <&pm8941_vadc VADC_LR_MUX1_BAT_THERM>;
+		io-channel-names = "temp";
+
 		maxim,double-soc;
 		maxim,rcomp = /bits/ 8 <0x4d>;
 
@@ -1117,5 +1120,12 @@
 		qcom,drive-strength = <PMIC_GPIO_STRENGTH_LOW>;
 		bias-disable;
 		output-high;
+	};
+};
+&pm8941_vadc {
+	/* battery thermistor: the pull-up is slow, as in the vendor kernel */
+	channel@30 {
+		qcom,ratiometric;
+		qcom,hw-settle-time = <10000>;
 	};
 };

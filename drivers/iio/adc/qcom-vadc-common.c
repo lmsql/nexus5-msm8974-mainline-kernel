@@ -21,6 +21,123 @@ struct vadc_map_pt {
 	s32 y;
 };
 
+/*
+ * Battery thermistor of the LG Nexus 5 (hammerhead), from the vendor device tree.
+ * Voltage to temperature: { mV, millidegrees Celsius }
+ */
+static const struct vadc_map_pt adcmap_batt_therm_hammerhead[] = {
+	{ 1669, -30000 },
+	{ 1662, -29000 },
+	{ 1653, -28000 },
+	{ 1644, -27000 },
+	{ 1635, -26000 },
+	{ 1626, -25000 },
+	{ 1616, -24000 },
+	{ 1605, -23000 },
+	{ 1594, -22000 },
+	{ 1583, -21000 },
+	{ 1572, -20000 },
+	{ 1560, -19000 },
+	{ 1547, -18000 },
+	{ 1534, -17000 },
+	{ 1521, -16000 },
+	{ 1507, -15000 },
+	{ 1493, -14000 },
+	{ 1478, -13000 },
+	{ 1463, -12000 },
+	{ 1448, -11000 },
+	{ 1432, -10000 },
+	{ 1415, -9000 },
+	{ 1399, -8000 },
+	{ 1382, -7000 },
+	{ 1365, -6000 },
+	{ 1347, -5000 },
+	{ 1329, -4000 },
+	{ 1311, -3000 },
+	{ 1293, -2000 },
+	{ 1274, -1000 },
+	{ 1255, 0 },
+	{ 1236, 1000 },
+	{ 1217, 2000 },
+	{ 1198, 3000 },
+	{ 1179, 4000 },
+	{ 1159, 5000 },
+	{ 1140, 6000 },
+	{ 1120, 7000 },
+	{ 1101, 8000 },
+	{ 1081, 9000 },
+	{ 1062, 10000 },
+	{ 1042, 11000 },
+	{ 1023, 12000 },
+	{ 1004, 13000 },
+	{ 985, 14000 },
+	{ 966, 15000 },
+	{ 947, 16000 },
+	{ 929, 17000 },
+	{ 910, 18000 },
+	{ 892, 19000 },
+	{ 874, 20000 },
+	{ 857, 21000 },
+	{ 840, 22000 },
+	{ 823, 23000 },
+	{ 806, 24000 },
+	{ 790, 25000 },
+	{ 774, 26000 },
+	{ 758, 27000 },
+	{ 743, 28000 },
+	{ 728, 29000 },
+	{ 713, 30000 },
+	{ 699, 31000 },
+	{ 685, 32000 },
+	{ 671, 33000 },
+	{ 658, 34000 },
+	{ 645, 35000 },
+	{ 632, 36000 },
+	{ 620, 37000 },
+	{ 608, 38000 },
+	{ 597, 39000 },
+	{ 585, 40000 },
+	{ 574, 41000 },
+	{ 564, 42000 },
+	{ 554, 43000 },
+	{ 544, 44000 },
+	{ 534, 45000 },
+	{ 525, 46000 },
+	{ 516, 47000 },
+	{ 507, 48000 },
+	{ 498, 49000 },
+	{ 490, 50000 },
+	{ 482, 51000 },
+	{ 475, 52000 },
+	{ 467, 53000 },
+	{ 460, 54000 },
+	{ 453, 55000 },
+	{ 446, 56000 },
+	{ 440, 57000 },
+	{ 434, 58000 },
+	{ 428, 59000 },
+	{ 422, 60000 },
+	{ 416, 61000 },
+	{ 411, 62000 },
+	{ 405, 63000 },
+	{ 400, 64000 },
+	{ 395, 65000 },
+	{ 391, 66000 },
+	{ 386, 67000 },
+	{ 382, 68000 },
+	{ 377, 69000 },
+	{ 373, 70000 },
+	{ 369, 71000 },
+	{ 366, 72000 },
+	{ 362, 73000 },
+	{ 358, 74000 },
+	{ 355, 75000 },
+	{ 352, 76000 },
+	{ 348, 77000 },
+	{ 345, 78000 },
+	{ 342, 79000 },
+};
+
 /* Voltage to temperature */
 static const struct vadc_map_pt adcmap_100k_104ef_104fb[] = {
 	{1758,	-40000 },
@@ -443,6 +560,28 @@ static int qcom_vadc_scale_therm(const struct vadc_linear_graph *calib_graph,
 	return 0;
 }
 
+static int qcom_vadc_scale_batt_therm(const struct vadc_linear_graph *calib_graph,
+				 const struct u32_fract *prescale,
+				 bool absolute, u16 adc_code,
+				 int *result_mdec)
+{
+	s64 voltage = 0;
+	int ret;
+
+	qcom_vadc_scale_calib(calib_graph, adc_code, absolute, &voltage);
+
+	if (absolute)
+		voltage = div64_s64(voltage, 1000);
+
+	ret = qcom_vadc_map_voltage_temp(adcmap_batt_therm_hammerhead,
+					 ARRAY_SIZE(adcmap_batt_therm_hammerhead),
+					 voltage, result_mdec);
+	if (ret)
+		return ret;
+
+	return 0;
+}
+
 static int qcom_vadc_scale_die_temp(const struct vadc_linear_graph *calib_graph,
 				    const struct u32_fract *prescale,
 				    bool absolute,
@@ -650,6 +789,10 @@ int qcom_vadc_scale(enum vadc_scale_fn_type scaletype,
 		return qcom_vadc_scale_therm(calib_graph, prescale,
 					     absolute, adc_code,
 					     result);
+	case SCALE_BATT_THERM_HAMMERHEAD:
+		return qcom_vadc_scale_batt_therm(calib_graph, prescale,
+						  absolute, adc_code,
+						  result);
 	case SCALE_PMIC_THERM:
 		return qcom_vadc_scale_die_temp(calib_graph, prescale,
 						absolute, adc_code,
