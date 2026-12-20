@@ -263,7 +263,7 @@ static int imx179_enum_mbus_code(struct v4l2_subdev *sd,
 {
 	if (code->index > 0)
 		return -EINVAL;
-	code->code = MEDIA_BUS_FMT_SBGGR10_1X10;
+	code->code = MEDIA_BUS_FMT_SRGGB10_1X10;
 	return 0;
 }
 
@@ -273,7 +273,7 @@ static int imx179_enum_frame_size(struct v4l2_subdev *sd,
 {
 	if (fse->index >= ARRAY_SIZE(imx179_modes))
 		return -EINVAL;
-	if (fse->code != MEDIA_BUS_FMT_SBGGR10_1X10)
+	if (fse->code != MEDIA_BUS_FMT_SRGGB10_1X10)
 		return -EINVAL;
 
 	fse->min_width = imx179_modes[fse->index].width;
@@ -301,7 +301,7 @@ static int imx179_set_fmt(struct v4l2_subdev *sd,
 		i = 0;
 	mode = &imx179_modes[i];
 
-	mf->code = MEDIA_BUS_FMT_SBGGR10_1X10;
+	mf->code = MEDIA_BUS_FMT_SRGGB10_1X10;
 	mf->width = mode->width;
 	mf->height = mode->height;
 	mf->field = V4L2_FIELD_NONE;
@@ -331,7 +331,7 @@ static int imx179_get_fmt(struct v4l2_subdev *sd,
 
 	fmt->format.width = imx179->mode->width;
 	fmt->format.height = imx179->mode->height;
-	fmt->format.code = MEDIA_BUS_FMT_SBGGR10_1X10;
+	fmt->format.code = MEDIA_BUS_FMT_SRGGB10_1X10;
 	fmt->format.field = V4L2_FIELD_NONE;
 	fmt->format.colorspace = V4L2_COLORSPACE_RAW;
 	return 0;
