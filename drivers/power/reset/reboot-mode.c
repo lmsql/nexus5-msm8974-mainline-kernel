@@ -98,6 +98,12 @@ static unsigned int get_reboot_mode_magic(struct reboot_mode_driver *reboot,
 		if (!strcmp(info->mode, cmd_))
 			return info->magic;
 
+	/* hammerhead: Android restarts with "shell", "userrequested" and more; like the stock kernel, these boot normally */
+	if (strcmp(cmd, normal))
+		list_for_each_entry(info, &reboot->head, list)
+			if (!strcmp(info->mode, normal))
+				return info->magic;
+
 	return 0;
 }
 
