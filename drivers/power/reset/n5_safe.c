@@ -61,6 +61,13 @@ static int n5_safe_restart(struct notifier_block *nb, unsigned long mode, void *
 	return NOTIFY_DONE;
 }
 static struct notifier_block restart_nb = { .notifier_call = n5_safe_restart, .priority = 1 };
+/* first restart handler: log what the bootloader will see (pr_emerg reaches pstore) */
+static int n5_safe_report(struct notifier_block *nb, unsigned long mode, void *cmd)
+{
+	pr_emerg("n5_safe: restart cmd '%s' mark %08x ok %d\n", cmd ? (char *)cmd : "", readl(mark), ok);
+	return NOTIFY_DONE;
+}
+static struct notifier_block report_nb = { .notifier_call = n5_safe_report, .priority = 255 };
 
 static enum hrtimer_restart n5_safe_fire(struct hrtimer *t)
 {
@@ -89,6 +96,7 @@ void __init n5_safe_early(void)
 		return;
 	}
 	register_restart_handler(&restart_nb);
+	register_restart_handler(&report_nb);
 	pr_info("n5_safe: mark set, limit %u s\n", limit);
 	if (test == 1)
 		panic("n5_safe: test 1");
