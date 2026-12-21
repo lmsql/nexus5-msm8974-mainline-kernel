@@ -40,6 +40,10 @@ early_param("n5_safe_test", n5_safe_test_setup);
 /* For a panic before the normal restart driver is there; its handler comes first later on */
 static int n5_safe_restart(struct notifier_block *nb, unsigned long mode, void *cmd)
 {
+	/* once Android said OK, an ordinary restart keeps the mode the reboot-mode driver wrote
+	 * (this handler runs last, after msm-poweroff's 10 s; it used to turn a slow reset into "stop in the bootloader") */
+	if (ok && !oops_in_progress)
+		return NOTIFY_DONE;
 	writel(MARK, mark);
 	writel(0, ps_hold);
 	mdelay(1000);
