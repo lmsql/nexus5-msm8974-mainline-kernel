@@ -493,7 +493,8 @@ static u64 a3xx_gpu_busy(struct msm_gpu *gpu, unsigned long *out_sample_rate)
 {
 	u64 busy_cycles;
 
-	busy_cycles = gpu_read64(gpu, REG_A3XX_RBBM_PERFCTR_RBBM_1_LO);
+	/* power counter 1 counts the cycles the GPU is busy (enabled by RBBM_CTL in hw_init, as KGSL); RBBM_1 with its default countable counted every cycle, so devfreq always saw 100 % */
+	busy_cycles = gpu_read64(gpu, REG_A3XX_RBBM_PERFCTR_PWR_1_LO);
 	*out_sample_rate = clk_get_rate(gpu->core_clk);
 
 	return busy_cycles;
