@@ -30,7 +30,18 @@ static unsigned int limit, test;
 static void __iomem *mark, *ps_hold;
 static struct hrtimer timer;
 static bool ok;
-module_param(ok, bool, 0644);
+#define NORMAL 0x77665501
+/* Android said OK: from now on a reset that misses the reboot-mode driver boots Android again */
+static int ok_set(const char *val, const struct kernel_param *kp)
+{
+	int ret = param_set_bool(val, kp);
+
+	if (!ret && ok && mark)
+		writel(NORMAL, mark);
+	return ret;
+}
+static const struct kernel_param_ops ok_ops = { .set = ok_set, .get = param_get_bool };
+module_param_cb(ok, &ok_ops, &ok, 0644);
 
 static int __init n5_safe_setup(char *s) { return kstrtouint(s, 0, &limit); }
 early_param("n5_safe", n5_safe_setup);
