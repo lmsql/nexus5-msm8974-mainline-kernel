@@ -74,35 +74,38 @@ static int dw9714_t_focus_vcm(struct dw9714_device *dw9714_dev, u16 val)
 	return dw9714_i2c_write(client, DW9714_VAL(val, DW9714_DEFAULT_S));
 }
 
+/*
+ * hammerhead: the lens shares its supply with the whole camera module (sensor,
+ * OIS, MCLK). Power it only around a move, not while the subdev is open, or the
+ * module stays powered as long as the camera service runs (the phone ran warm).
+ */
 static int dw9714_set_ctrl(struct v4l2_ctrl *ctrl)
 {
 	struct dw9714_device *dev_vcm = to_dw9714_vcm(ctrl);
+	struct device *dev = dev_vcm->sd.dev;
+	int ret;
 
-	if (ctrl->id == V4L2_CID_FOCUS_ABSOLUTE)
-		return dw9714_t_focus_vcm(dev_vcm, ctrl->val);
+	if (ctrl->id != V4L2_CID_FOCUS_ABSOLUTE)
+		return -EINVAL;
 
-	return -EINVAL;
+	if (!pm_runtime_get_if_in_use(dev)) {
+		/* the runtime resume moves the lens to current_val */
+		dev_vcm->current_val = ctrl->val;
+		ret = pm_runtime_resume_and_get(dev);
+		if (ret < 0)
+			return ret;
+	}
+	ret = dw9714_t_focus_vcm(dev_vcm, ctrl->val);
+	pm_runtime_mark_last_busy(dev);
+	pm_runtime_put_autosuspend(dev);
+	return ret;
 }
 
 static const struct v4l2_ctrl_ops dw9714_vcm_ctrl_ops = {
 	.s_ctrl = dw9714_set_ctrl,
 };
 
-static int dw9714_open(struct v4l2_subdev *sd, struct v4l2_subdev_fh *fh)
-{
-	return pm_runtime_resume_and_get(sd->dev);
-}
-
-static int dw9714_close(struct v4l2_subdev *sd, struct v4l2_subdev_fh *fh)
-{
-	pm_runtime_put(sd->dev);
-
-	return 0;
-}
-
 static const struct v4l2_subdev_internal_ops dw9714_int_ops = {
-	.open = dw9714_open,
-	.close = dw9714_close,
 };
 
 static const struct v4l2_subdev_core_ops dw9714_core_ops = {
@@ -139,10 +142,13 @@ static int dw9714_init_controls(struct dw9714_device *dev_vcm)
 	return hdl->error;
 }
 
+static bool dw9714_was_on;	/* supply already on: the lens is still where it was */
+
 static int dw9714_power_up(struct dw9714_device *dw9714_dev)
 {
 	int ret;
 
+	dw9714_was_on = regulator_is_enabled(dw9714_dev->vcc) > 0;
 	ret = regulator_enable(dw9714_dev->vcc);
 	if (ret)
 		return ret;
@@ -208,6 +214,8 @@ static int dw9714_probe(struct i2c_client *client)
 		goto err_cleanup;
 
 	pm_runtime_set_active(&client->dev);
+	pm_runtime_set_autosuspend_delay(&client->dev, 3000);
+	pm_runtime_use_autosuspend(&client->dev);
 	pm_runtime_enable(&client->dev);
 	pm_runtime_idle(&client->dev);
 
@@ -254,6 +262,10 @@ static int __maybe_unused dw9714_vcm_suspend(struct device *dev)
 	if (pm_runtime_suspended(&client->dev))
 		return 0;
 
+	/* runtime: the sensor may still hold the supply and stream; leave the lens where it is */
+	if (pm_runtime_status_suspended(dev) || dev->power.runtime_status == RPM_SUSPENDING)
+		goto off;
+
 	for (val = dw9714_dev->current_val & ~(DW9714_CTRL_STEPS - 1);
 	     val >= 0; val -= DW9714_CTRL_STEPS) {
 		ret = dw9714_i2c_write(client,
@@ -263,6 +275,7 @@ static int __maybe_unused dw9714_vcm_suspend(struct device *dev)
 		usleep_range(DW9714_CTRL_DELAY_US, DW9714_CTRL_DELAY_US + 10);
 	}
 
+off:
 	ret = dw9714_power_down(dw9714_dev);
 	if (ret)
 		dev_err(dev, "Failed to power down: %d\n", ret);
@@ -291,6 +304,9 @@ static int __maybe_unused dw9714_vcm_resume(struct device *dev)
 		dev_err(dev, "Failed to power up: %d\n", ret);
 		return ret;
 	}
+
+	if (dw9714_was_on)	/* powered all along by the sensor: the lens did not move */
+		return dw9714_t_focus_vcm(dw9714_dev, dw9714_dev->current_val);
 
 	for (val = dw9714_dev->current_val % DW9714_CTRL_STEPS;
 	     val < dw9714_dev->current_val + DW9714_CTRL_STEPS - 1;
