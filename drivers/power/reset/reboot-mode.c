@@ -72,6 +72,14 @@ static const struct class reboot_mode_class = {
 	.dev_groups = reboot_mode_groups,
 };
 
+/*
+ * hammerhead switch: 1 = every restart that is not for recovery ends in the bootloader
+ * (for kernels that are only booted from RAM). /sys/module/reboot_mode/parameters/to_bootloader,
+ * or reboot_mode.to_bootloader=1 on the command line.
+ */
+static bool to_bootloader;
+module_param(to_bootloader, bool, 0644);
+
 static unsigned int get_reboot_mode_magic(struct reboot_mode_driver *reboot,
 					  const char *cmd)
 {
@@ -81,6 +89,8 @@ static unsigned int get_reboot_mode_magic(struct reboot_mode_driver *reboot,
 
 	if (!cmd)
 		cmd = normal;
+	if (to_bootloader && strncmp(cmd, "recovery", 8))
+		cmd = "bootloader";
 
 	list_for_each_entry(info, &reboot->head, list)
 		if (!strcmp(info->mode, cmd))
@@ -115,6 +125,7 @@ static int reboot_mode_notify(struct notifier_block *this,
 
 	reboot = container_of(this, struct reboot_mode_driver, reboot_notifier);
 	magic = get_reboot_mode_magic(reboot, cmd);
+	pr_info("reboot-mode: '%s' -> 0x%x\n", cmd ? (char *)cmd : "(null)", magic);
 	if (magic)
 		reboot->write(reboot, magic);
 
