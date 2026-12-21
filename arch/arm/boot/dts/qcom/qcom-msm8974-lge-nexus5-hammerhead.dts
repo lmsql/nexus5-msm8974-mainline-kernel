@@ -1203,7 +1203,7 @@
 				gpu_slow1: gpu-slow { temperature = <70000>; hysteresis = <2000>; type = "passive"; };
 			};
 			cooling-maps {
-				map0 { trip = <&gpu_slow1>; cooling-device = <&gpu THERMAL_NO_LIMIT THERMAL_NO_LIMIT>; };
+				map0 { trip = <&gpu_slow1>; cooling-device = <&gpu THERMAL_NO_LIMIT 2>; }; /* down to 200 MHz, not 27: the CPU keeps the 70 C */
 			};
 		};
 		gpu-bottom-thermal {
@@ -1211,7 +1211,7 @@
 				gpu_slow2: gpu-slow { temperature = <70000>; hysteresis = <2000>; type = "passive"; };
 			};
 			cooling-maps {
-				map0 { trip = <&gpu_slow2>; cooling-device = <&gpu THERMAL_NO_LIMIT THERMAL_NO_LIMIT>; };
+				map0 { trip = <&gpu_slow2>; cooling-device = <&gpu THERMAL_NO_LIMIT 2>; }; /* down to 200 MHz, not 27: the CPU keeps the 70 C */
 			};
 		};
 	};
@@ -1265,9 +1265,9 @@
 	};
 };
 
-/* a normal restart ends in the bootloader too: the kernel is only booted from RAM */
+/* the kernel is in boot now: a normal restart boots it again (0x77665501, as the stock kernel) */
 &{/soc/sram@fe805000/reboot-mode} {
-	mode-normal = <0x77665500>;
+	mode-normal = <0x77665501>;
 	mode-bootloader = <0x77665500>;
 	mode-recovery = <0x77665502>;
 };
