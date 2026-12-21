@@ -1514,3 +1514,10 @@ config LAZY_MMU_MODE_KUNIT_TEST
 source "mm/damon/Kconfig"
 
 endmenu
+
+config MEMFD_ASHMEM_SHIM
+	bool "Memfd ashmem ioctl compatibility support"
+	depends on MEMFD_CREATE
+	help
+	  Lets ashmem ioctl commands work on memfds, as Android 16 and later
+	  check for before they use memfd for shared memory.
