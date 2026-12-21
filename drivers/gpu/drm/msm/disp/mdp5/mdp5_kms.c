@@ -235,7 +235,7 @@ static const struct mdp_kms_funcs kms_funcs = {
 
 /* n5_bw: memory speed for the display, only while it is on. MB/s, 8 of them are 1 MHz of memory clock. */
 static struct icc_path *n5_path;
-static unsigned int n5_bw = 3200;
+static unsigned int n5_bw = 2400;	/* 150 MHz display bus, as Google; 1600 (100 MHz) shows artifacts */
 static int n5_bw_on;
 
 static void n5_bw_vote(void)

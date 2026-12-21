@@ -1451,6 +1451,7 @@ static int rpm_regulator_init_vreg(struct qcom_rpm_reg *vreg, struct device *dev
 	struct regulator_config config = {};
 	const struct rpm_regulator_data *rpm_data;
 	struct regulator_dev *rdev;
+	u32 sleep_uv;
 	int ret;
 
 	for (rpm_data = pmic_rpm_data; rpm_data->name; rpm_data++)
@@ -1482,6 +1483,18 @@ static int rpm_regulator_init_vreg(struct qcom_rpm_reg *vreg, struct device *dev
 		ret = PTR_ERR(rdev);
 		dev_err(dev, "%pOFn: devm_regulator_register() failed, ret=%d\n", node, ret);
 		return ret;
+	}
+
+	/* A voltage for the sleep set: the RPM uses it only while all the cores sleep (msm8974 VDD_MEM). */
+	if (!of_property_read_u32(node, "qcom,sleep-microvolt", &sleep_uv)) {
+		struct rpm_regulator_req req[2] = {
+			{ cpu_to_le32(RPM_KEY_SWEN), cpu_to_le32(sizeof(u32)), cpu_to_le32(1) },
+			{ cpu_to_le32(RPM_KEY_UV), cpu_to_le32(sizeof(u32)), cpu_to_le32(sleep_uv) },
+		};
+
+		ret = qcom_rpm_smd_write(smd_vreg_rpm, QCOM_SMD_RPM_SLEEP_STATE, vreg->type, vreg->id,
+					 req, sizeof(req));
+		dev_info(dev, "%pOFn: sleep set %u uV (%d)\n", node, sleep_uv, ret);
 	}
 
 	return 0;

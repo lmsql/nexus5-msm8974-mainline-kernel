@@ -1258,13 +1258,19 @@ static int tsl2772_read_raw(struct iio_dev *indio_dev,
 		}
 	case IIO_CHAN_INFO_RAW:
 		switch (chan->type) {
-		case IIO_INTENSITY:
-			tsl2772_get_lux(indio_dev);
+		case IIO_INTENSITY: {
+			/* hammerhead: channel 1 right after channel 0 is the same reading: one i2c round instead of two */
+			static unsigned long last;
+			if (chan->channel == 0 || time_after(jiffies, last + HZ / 10))
+				tsl2772_get_lux(indio_dev);
+			if (chan->channel == 0)
+				last = jiffies;
 			if (chan->channel == 0)
 				*val = chip->als_cur_info.als_ch0;
 			else
 				*val = chip->als_cur_info.als_ch1;
 			return IIO_VAL_INT;
+		}
 		case IIO_PROXIMITY:
 			tsl2772_get_prox(indio_dev);
 			*val = chip->prox_data;

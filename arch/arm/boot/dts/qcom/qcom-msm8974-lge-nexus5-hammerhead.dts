@@ -564,6 +564,7 @@
 			regulator-min-microvolt = <1050000>;
 			regulator-max-microvolt = <1050000>;
 			regulator-always-on;
+			qcom,sleep-microvolt = <675000>;	/* as Google's kernel, while all cores sleep */
 		};
 
 		pm8841_s3: s3 {
