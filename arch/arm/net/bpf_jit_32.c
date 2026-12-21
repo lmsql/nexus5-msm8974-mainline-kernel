@@ -230,6 +230,54 @@ static u32 jit_mod32(u32 dividend, u32 divisor)
 	return dividend % divisor;
 }
 
+/*
+ * BPF_ATOMIC, done in C with the kernel's atomics (ldrex/strex, ldrexd/strexd).
+ * flags: the instruction's imm in the low byte, bit 8 set for BPF_DW.
+ * cmp is BPF_REG_0, only used by BPF_CMPXCHG. Returns the old value.
+ */
+static u64 jit_atomic(u32 addr, u32 flags, u64 val, u64 cmp)
+{
+	const bool dw = flags & 0x100;
+
+	if (dw) {
+		atomic64_t *v = (atomic64_t *)addr;
+
+		switch (flags & 0xff) {
+		case BPF_ADD: case BPF_ADD | BPF_FETCH: return atomic64_fetch_add(val, v);
+		case BPF_AND: case BPF_AND | BPF_FETCH: return atomic64_fetch_and(val, v);
+		case BPF_OR:  case BPF_OR | BPF_FETCH:  return atomic64_fetch_or(val, v);
+		case BPF_XOR: case BPF_XOR | BPF_FETCH: return atomic64_fetch_xor(val, v);
+		case BPF_XCHG: return atomic64_xchg(v, val);
+		case BPF_CMPXCHG: return atomic64_cmpxchg(v, cmp, val);
+		}
+	} else {
+		atomic_t *v = (atomic_t *)addr;
+
+		switch (flags & 0xff) {
+		case BPF_ADD: case BPF_ADD | BPF_FETCH: return (u32)atomic_fetch_add((u32)val, v);
+		case BPF_AND: case BPF_AND | BPF_FETCH: return (u32)atomic_fetch_and((u32)val, v);
+		case BPF_OR:  case BPF_OR | BPF_FETCH:  return (u32)atomic_fetch_or((u32)val, v);
+		case BPF_XOR: case BPF_XOR | BPF_FETCH: return (u32)atomic_fetch_xor((u32)val, v);
+		case BPF_XCHG: return (u32)atomic_xchg(v, (u32)val);
+		case BPF_CMPXCHG: return (u32)atomic_cmpxchg(v, (u32)cmp, (u32)val);
+		}
+	}
+	return 0;
+}
+
+static bool jit_atomic_op_ok(s32 imm)
+{
+	switch (imm) {
+	case BPF_ADD: case BPF_ADD | BPF_FETCH:
+	case BPF_AND: case BPF_AND | BPF_FETCH:
+	case BPF_OR:  case BPF_OR | BPF_FETCH:
+	case BPF_XOR: case BPF_XOR | BPF_FETCH:
+	case BPF_XCHG: case BPF_CMPXCHG:
+		return true;
+	}
+	return false;
+}
+
 static s32 jit_sdiv32(s32 dividend, s32 divisor)
 {
 	return dividend / divisor;
@@ -1898,7 +1946,42 @@ exit:
 	/* Atomic ops */
 	case BPF_STX | BPF_ATOMIC | BPF_W:
 	case BPF_STX | BPF_ATOMIC | BPF_DW:
-		goto notyet;
+	{
+		const bool dw = BPF_SIZE(code) == BPF_DW;
+		const s8 *r0 = bpf2a32[BPF_REG_0];
+
+		if (!jit_atomic_op_ok(imm))
+			goto notyet;
+		/* address into tmp2[1], value into tmp[1] (lo) and tmp[0] (hi) */
+		rn = arm_bpf_get_reg32(dst_lo, tmp2[1], ctx);
+		emit_mov_i(tmp2[0], (u32)(s32)off, ctx);
+		emit(ARM_ADD_R(tmp2[1], rn, tmp2[0]), ctx);
+		rs = arm_bpf_get_reg64(src, tmp, ctx);
+		if (rs[1] != tmp[1])
+			emit(ARM_MOV_R(tmp[1], rs[1]), ctx);
+		if (!dw)
+			emit_a32_mov_i(tmp[0], 0, ctx);
+		else if (rs[0] != tmp[0])
+			emit(ARM_MOV_R(tmp[0], rs[0]), ctx);
+		/* jit_atomic(addr, flags, val, cmp = BPF R0 on the stack) */
+		emit(ARM_PUSH(CALLER_MASK), ctx);
+		emit(ARM_PUSH(BIT(r0[1]) | BIT(r0[0])), ctx);	/* r0 = lo below r1 = hi */
+		emit(ARM_MOV_R(ARM_R0, tmp2[1]), ctx);
+		emit_mov_i(ARM_R1, (imm & 0xff) | (dw ? 0x100 : 0), ctx);
+		emit(ARM_MOV_R(ARM_R2, tmp[1]), ctx);
+		emit(ARM_MOV_R(ARM_R3, tmp[0]), ctx);
+		emit_mov_i(ARM_IP, (u32)jit_atomic, ctx);
+		emit_blx_r(ARM_IP, ctx);
+		emit(ARM_ADD_I(ARM_SP, ARM_SP, 8), ctx);
+		emit(ARM_MOV_R(tmp[1], ARM_R0), ctx);
+		emit(ARM_MOV_R(tmp[0], ARM_R1), ctx);
+		emit(ARM_POP(CALLER_MASK), ctx);
+		if (imm == BPF_CMPXCHG)
+			arm_bpf_put_reg64(r0, tmp, ctx);
+		else if (imm & BPF_FETCH)
+			arm_bpf_put_reg64(src, tmp, ctx);
+		break;
+	}
 	/* STX: *(size *)(dst + off) = src */
 	case BPF_STX | BPF_MEM | BPF_W:
 	case BPF_STX | BPF_MEM | BPF_H:
