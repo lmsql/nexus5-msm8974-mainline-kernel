@@ -24,6 +24,8 @@
 #include <linux/platform_device.h>
 #include <linux/pm_domain.h>
 #include <linux/pm_runtime.h>
+#include <linux/panic_notifier.h>
+#include <linux/sched/clock.h>
 #include <linux/regulator/consumer.h>
 #include <asm/krait-l2-accessors.h>
 
@@ -95,12 +97,49 @@ static u32 cur_uv, cur_corner;
 static bool failed, chip_ok;
 static enum cpuhp_state hp_state;
 
+/* The last steps of speed changes, printed when the kernel panics: a core that stops shows where it was. */
+struct n5_note { u64 ns; s8 cpu, idx; u8 what; u32 uv; };
+static struct n5_note notes[64];
+static atomic_t note_pos = ATOMIC_INIT(0);
+enum { N_IPI = 1, N_IPI_DONE, N_CORE_IN, N_CORE_OUT, N_UV, N_L2 };
+
+static void note(u8 what, int cpu, int idx, u32 uv)
+{
+	struct n5_note *n = &notes[(atomic_inc_return(&note_pos) - 1) & 63];
+
+	n->ns = local_clock();
+	n->what = what;
+	n->cpu = cpu;
+	n->idx = idx;
+	n->uv = uv;
+}
+
+static int n5_panic(struct notifier_block *nb, unsigned long ev, void *p)
+{
+	static const char *const w[] = { "?", "ipi", "ipi done", "core in", "core out", "volt", "l2" };
+	int end = atomic_read(&note_pos), i;
+
+	pr_emerg("n5-cpufreq: last steps (level %d, %u uV):\n", cur, cur_uv);
+	for (i = max(0, end - 64); i < end; i++) {
+		struct n5_note *n = &notes[i & 63];
+		u32 rem;
+		u64 sec = div_u64_rem(n->ns, 1000000000, &rem);
+
+		pr_emerg("n5 %llu.%06u %s cpu%d level %d %u uV\n", sec, rem / 1000,
+			 w[n->what < 7 ? n->what : 0], n->cpu, n->idx, n->uv);
+	}
+	return NOTIFY_DONE;
+}
+
+static struct notifier_block n5_panic_nb = { .notifier_call = n5_panic };
+
 static int set_uv(u32 uv)
 {
 	u32 sel = DIV_ROUND_UP(uv, 5000), v, sts;
 
 	if (uv > MAX_UV || uv < 800000)
 		return -EINVAL;
+	note(N_UV, -1, cur, uv);
 	writel_relaxed(1, saw + SAW_RST);
 	v = readl_relaxed(saw + SAW_VCTL);
 	v = (v & ~0x700ff) | sel;
@@ -221,7 +260,11 @@ static int set_clock(int i, u32 sel, u32 l)
 static void set_core(void *data)
 {
 	struct req *r = data;
-	int ret = set_clock(smp_processor_id(), levels[r->idx].sel, levels[r->idx].l);
+	int ret;
+
+	note(N_CORE_IN, smp_processor_id(), r->idx, 0);
+	ret = set_clock(smp_processor_id(), levels[r->idx].sel, levels[r->idx].l);
+	note(N_CORE_OUT, smp_processor_id(), r->idx, ret);
 
 	if (ret)
 		r->ret = ret;
@@ -239,6 +282,7 @@ static int set_l2(const struct level *lv)
 
 	if (sel == l2_sel && l == l2_l)
 		return 0;
+	note(N_L2, -1, l, 0);
 	local_irq_save(flags);
 	ret = set_clock(NCPU, sel, l);
 	local_irq_restore(flags);
@@ -259,7 +303,9 @@ static int set_cores(int idx)
 	int cpu, ret;
 
 	for_each_online_cpu(cpu) {
+		note(N_IPI, cpu, idx, 0);
 		ret = smp_call_function_single(cpu, set_core, &r, 1);
+		note(N_IPI_DONE, cpu, idx, 0);
 		if (ret || r.ret) {
 			dev_err(n5dev, "cpu%d: level %d failed (%d, %d)\n", cpu, idx, ret, r.ret);
 			return ret ?: r.ret;
@@ -444,6 +490,7 @@ static int start(void)
 	mutex_unlock(&lock);
 	if (ret)
 		return ret;
+	atomic_notifier_chain_register(&panic_notifier_list, &n5_panic_nb);
 	ret = cpufreq_register_driver(&n5_driver);
 	dev_info(n5dev, "started: %d\n", ret);
 	return ret;
