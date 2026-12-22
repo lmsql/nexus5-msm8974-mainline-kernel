@@ -31,7 +31,6 @@
 #include <linux/pm_qos.h>
 
 #define NCPU		4
-#define FUSE0		0x40209649	/* speed bin 1, PVS bin 1 */
 #define FUSE1_PVS_OK	BIT(21)
 
 /* HFPLL */
@@ -66,7 +65,7 @@ struct level {
 };
 
 /* Google's acpu_freq_tbl_2p3g_pvs1, the entries it uses, with their L2 step. */
-static const struct level levels[] = {
+static struct level levels[] = {	/* .uv is filled from pvs_uv[] in probe */
 	{  300000, SRC_SEC, 0, 800000, CORNER_NOM, SRC_SEC, 0 },
 	{  422400, SRC_HFPLL_DIV2, 44, 800000, CORNER_NOM, SRC_HFPLL_DIV2, 44 },
 	{  652800, SRC_HFPLL, 34, 810000, CORNER_NOM, SRC_HFPLL_DIV2, 52 },
@@ -82,7 +81,22 @@ static const struct level levels[] = {
 	{ 1958400, SRC_HFPLL, 102, 1020000, CORNER_HIGH, SRC_HFPLL, 90 },
 	{ 2265600, SRC_HFPLL, 118, 1075000, CORNER_HIGH, SRC_HFPLL, 90 },
 };
-#define MAX_UV	1075000
+/* Google's acpu_freq_tbl_2p3g_pvs0 .. pvs6 for the levels above; row 1 is the table this driver began with. */
+static const u32 pvs_uv[7][ARRAY_SIZE(levels)] = {
+	{  800000,  800000,  825000,  835000,  855000,  865000,  875000,  900000,  915000,  950000,  965000,  995000, 1040000, 1100000 },
+	{  800000,  800000,  810000,  820000,  840000,  850000,  860000,  885000,  895000,  930000,  945000,  975000, 1020000, 1075000 },
+	{  775000,  775000,  795000,  805000,  825000,  835000,  845000,  865000,  875000,  910000,  925000,  955000,  995000, 1050000 },
+	{  775000,  775000,  780000,  790000,  810000,  820000,  830000,  850000,  860000,  895000,  910000,  935000,  970000, 1025000 },
+	{  775000,  775000,  775000,  780000,  800000,  810000,  820000,  840000,  850000,  880000,  895000,  920000,  950000, 1000000 },
+	{  750000,  750000,  760000,  770000,  790000,  800000,  810000,  830000,  840000,  870000,  880000,  900000,  930000,  975000 },
+	{  750000,  750000,  750000,  760000,  780000,  790000,  800000,  820000,  830000,  860000,  870000,  885000,  915000,  950000 },
+};
+#define MAX_UV	1100000		/* the highest value in any row (PVS 0, 2265 MHz) */
+#define MIN_UV	750000
+static u32 max_uv = 1075000;	/* the highest value of this chip's row */
+static bool allpvs;
+module_param(allpvs, bool, 0644);
+MODULE_PARM_DESC(allpvs, "1: also start on chips whose PVS bin is not 1");
 
 static struct cpufreq_frequency_table table[ARRAY_SIZE(levels) + 1];
 static const u32 pll_phys[NCPU + 1] = { 0xf908a000, 0xf909a000, 0xf90aa000, 0xf90ba000, 0xf9016000 };
@@ -96,6 +110,7 @@ static struct regulator *mx;
 static int cur = -1;		/* index in levels[], -1 = as the bootloader left it */
 static u32 cur_uv, cur_corner;
 static bool failed, chip_ok;
+static u32 pvs_bin = 1;
 
 /* While a speed changes, no core may be in or come out of power collapse (CPU1 lockups under load) */
 static struct pm_qos_request quiet_req;
@@ -143,7 +158,7 @@ static int set_uv(u32 uv)
 {
 	u32 sel = DIV_ROUND_UP(uv, 5000), v, sts;
 
-	if (uv > MAX_UV || uv < 800000)
+	if (uv > max_uv || uv > MAX_UV || uv < MIN_UV)
 		return -EINVAL;
 	note(N_UV, -1, cur, uv);
 	writel_relaxed(1, saw + SAW_RST);
@@ -540,7 +555,7 @@ static int enable_set(const char *val, const struct kernel_param *kp)
 		dump();
 		return 0;
 	}
-	if (want != 1 || enable == 1 || !chip_ok)
+	if (want != 1 || enable == 1 || !chip_ok || (pvs_bin != 1 && !allpvs))
 		return enable == want ? 0 : -EINVAL;
 	ret = start();
 	dump();
@@ -585,13 +600,23 @@ static int n5_probe(struct platform_device *pdev)
 	dev_pm_syscore_device(dev, true);
 	f0 = readl_relaxed(fuse);
 	f1 = readl_relaxed(fuse + 4);
-	chip_ok = f0 == FUSE0 && (f1 & FUSE1_PVS_OK);
-	dev_info(dev, "fuses %08x %08x: speed bin %u, PVS bin %u, %s\n", f0, f1, f0 & 7, (f0 >> 6) & 7,
-		 chip_ok ? "the table fits" : "NOT the chip of this table, will not start");
+	/* as get_speed_bin()/get_pvs_bin() of the stock kernel: no redundant fuses, speed bin valid and 1 (2.3 GHz), PVS valid */
+	pvs_bin = (f0 >> 6) & 7;
+	chip_ok = ((f0 >> 24) & 7) == 0 && (f0 & BIT(3)) && (f0 & 7) == 1 && (f1 & FUSE1_PVS_OK) && pvs_bin < 7;
+	if (chip_ok) {
+		int i;
+
+		for (i = 0; i < ARRAY_SIZE(levels); i++)
+			levels[i].uv = pvs_uv[pvs_bin][i];
+		max_uv = pvs_uv[pvs_bin][ARRAY_SIZE(levels) - 1];
+	}
+	dev_info(dev, "fuses %08x %08x: speed bin %u, PVS bin %u, %s, %u..%u uV%s\n", f0, f1, f0 & 7, pvs_bin,
+		 chip_ok ? "table chosen" : "NOT a chip with a table here, will not start", levels[0].uv, max_uv,
+		 chip_ok && pvs_bin != 1 ? " (needs allpvs=1)" : "");
 	n5dev = dev;
 	bw_vote(6400);		/* until start() */
 	dump();
-	if (enable == 1 && chip_ok) {
+	if (enable == 1 && chip_ok && (pvs_bin == 1 || allpvs)) {
 		enable = start() ? -1 : 1;
 		dump();
 	}
