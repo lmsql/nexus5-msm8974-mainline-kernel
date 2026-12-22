@@ -1121,16 +1121,61 @@ static void vfe_violation_read(struct vfe_device *vfe)
  *
  * Return IRQ_HANDLED on success
  */
+#define N5_BUS_OVERFLOW (0x7fu << 9)	/* IMAGE_MASTER_0..6_BUS_OVERFLOW */
+static u32 n5_overflow_off;
+static unsigned int n5_overflows;
+module_param(n5_overflows, uint, 0444);
+MODULE_PARM_DESC(n5_overflows, "pictures with a bus overflow of a write master");
+
 static irqreturn_t vfe_isr(int irq, void *dev)
 {
 	struct vfe_device *vfe = dev;
-	u32 value0, value1;
+	u32 value0, value1, n5_on;
 	int i, j;
 
 	vfe->res->hw_ops->isr_read(vfe, &value0, &value1);
 
 	dev_dbg(vfe->camss->dev, "VFE: status0 = 0x%08x, status1 = 0x%08x\n",
 		value0, value1);
+
+	/*
+	 * n5: a write master that cannot get its lines into memory raises BUS_OVERFLOW again the moment
+	 * it is cleared: up to 250000 interrupts a second on CPU 0 for as long as it lasts (5 to 15 s
+	 * of a video at 6 to 20 pictures a second, late display interrupts, RCU stalls). Nothing is done
+	 * with it here, so one a picture is enough: off until the next start of frame.
+	 */
+	/* the status has the bits of write masters that are not in use too: only the ones that can interrupt */
+	n5_on = value1 & N5_BUS_OVERFLOW ? value1 & N5_BUS_OVERFLOW & readl_relaxed(vfe->base + VFE_0_IRQ_MASK_1) : 0;
+	if (n5_on) {
+		n5_overflows++;
+		n5_overflow_off |= n5_on;
+		vfe_reg_clr(vfe, VFE_0_IRQ_MASK_1, n5_on);
+	} else if (n5_overflow_off && ((value0 & VFE_0_IRQ_STATUS_0_CAMIF_SOF) ||
+				       (value1 & (7u << 29)))) {
+		vfe_reg_set(vfe, VFE_0_IRQ_MASK_1, n5_overflow_off);
+		n5_overflow_off = 0;
+	}
+
+	/* n5: a normal second has about 100 interrupts; say when there are thousands and which bits */
+	{
+		static unsigned long win;
+		static u32 n, or0, or1, none;
+
+		n++;
+		or0 |= value0;
+		or1 |= value1;
+		if (!value0 && !value1)
+			none++;
+		if (time_after(jiffies, win + HZ)) {
+			if (n > 2000)
+				pr_warn("VFE: %u interrupts in %u ms, status0 %08x status1 %08x, %u with nothing set, mask %08x %08x\n",
+					n, jiffies_to_msecs(jiffies - win), or0, or1, none,
+					readl_relaxed(vfe->base + VFE_0_IRQ_MASK_0),
+					readl_relaxed(vfe->base + VFE_0_IRQ_MASK_1));
+			win = jiffies;
+			n = or0 = or1 = none = 0;
+		}
+	}
 
 	if (value0 & VFE_0_IRQ_STATUS_0_RESET_ACK)
 		vfe->isr_ops.reset_ack(vfe);
