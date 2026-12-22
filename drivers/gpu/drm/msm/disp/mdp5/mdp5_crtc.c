@@ -50,6 +50,7 @@ struct mdp5_crtc {
 	struct mdp_irq pp_done;
 
 	struct completion pp_completion;
+	ktime_t n5_pp_done, n5_flush, n5_flush_before;	/* when the last picture arrived at the panel, when the last two were sent */
 
 	bool lm_cursor_enabled;
 
@@ -829,6 +830,8 @@ static void mdp5_crtc_atomic_flush(struct drm_crtc *crtc,
 	if (mdp5_cstate->cmd_mode)
 		request_pp_done_pending(crtc);
 
+	mdp5_crtc->n5_flush_before = mdp5_crtc->n5_flush;
+	mdp5_crtc->n5_flush = ktime_get();
 	mdp5_crtc->flushed_mask = crtc_flush_all(crtc);
 
 	/* XXX are we leaking out state here? */
@@ -1210,6 +1213,7 @@ static void mdp5_crtc_pp_done_irq(struct mdp_irq *irq, uint32_t irqstatus)
 	struct mdp5_crtc *mdp5_crtc = container_of(irq, struct mdp5_crtc,
 								pp_done);
 
+	mdp5_crtc->n5_pp_done = ktime_get();
 	complete_all(&mdp5_crtc->pp_completion);
 }
 
@@ -1222,9 +1226,18 @@ static void mdp5_crtc_wait_for_pp_done(struct drm_crtc *crtc)
 
 	ret = wait_for_completion_timeout(&mdp5_crtc->pp_completion,
 						msecs_to_jiffies(50));
-	if (ret == 0)
-		dev_warn_ratelimited(dev->dev, "pp done time out, lm=%d\n",
-				     mdp5_cstate->pipeline.mixer->lm);
+	if (ret == 0) {
+		struct mdp5_kms *k = get_kms(crtc);
+		ktime_t now = ktime_get();
+
+		dev_warn(dev->dev, "pp done time out, lm=%d: sent %lld ms ago (the one before %lld ms earlier), last arrival %lld ms ago, flushed %08x still waiting %08x, interrupts %08x of %08x, line %u\n",
+			 mdp5_cstate->pipeline.mixer->lm, ktime_ms_delta(now, mdp5_crtc->n5_flush),
+			 ktime_ms_delta(mdp5_crtc->n5_flush, mdp5_crtc->n5_flush_before),
+			 ktime_ms_delta(now, mdp5_crtc->n5_pp_done), mdp5_crtc->flushed_mask,
+			 mdp5_ctl_get_commit_status(mdp5_cstate->ctl),
+			 mdp5_read(k, REG_MDP5_INTR_STATUS), mdp5_read(k, REG_MDP5_INTR_EN),
+			 mdp5_read(k, REG_MDP5_PP_INT_COUNT_VAL(mdp5_cstate->pipeline.mixer->pp)));
+	}
 }
 
 static void mdp5_crtc_wait_for_flush_done(struct drm_crtc *crtc)
@@ -1309,8 +1322,10 @@ void mdp5_crtc_wait_for_commit_done(struct drm_crtc *crtc)
 {
 	struct mdp5_crtc_state *mdp5_cstate = to_mdp5_crtc_state(crtc->state);
 
-	if (!crtc->state->active)	/* n5: off, nothing will ever complete */
+	if (!crtc->state->active) {	/* n5: off, nothing will ever complete; and the next commit (wake-up) must not wait 50 ms for it */
+		complete_all(&to_mdp5_crtc(crtc)->pp_completion);
 		return;
+	}
 
 	if (mdp5_cstate->cmd_mode)
 		mdp5_crtc_wait_for_pp_done(crtc);
