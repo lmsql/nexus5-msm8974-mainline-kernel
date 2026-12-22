@@ -28,6 +28,7 @@
 #include <linux/sched/clock.h>
 #include <linux/regulator/consumer.h>
 #include <asm/krait-l2-accessors.h>
+#include <linux/pm_qos.h>
 
 #define NCPU		4
 #define FUSE0		0x40209649	/* speed bin 1, PVS bin 1 */
@@ -95,6 +96,11 @@ static struct regulator *mx;
 static int cur = -1;		/* index in levels[], -1 = as the bootloader left it */
 static u32 cur_uv, cur_corner;
 static bool failed, chip_ok;
+
+/* While a speed changes, no core may be in or come out of power collapse (CPU1 lockups under load) */
+static struct pm_qos_request quiet_req;
+static bool quiet = true;
+module_param(quiet, bool, 0644);
 static enum cpuhp_state hp_state;
 
 /* The last steps of speed changes, printed when the kernel panics: a core that stops shows where it was. */
@@ -334,9 +340,13 @@ static int set_level(int idx)
 	}
 	if (level_bw(lv) > cur_bw)
 		bw_vote(level_bw(lv));
+	if (quiet)
+		cpu_latency_qos_update_request(&quiet_req, 0);
 	ret = set_cores(idx);
 	if (!ret)
 		ret = set_l2(lv);
+	if (quiet)
+		cpu_latency_qos_update_request(&quiet_req, PM_QOS_DEFAULT_VALUE);
 	if (ret)
 		goto out;
 	cur = idx;
@@ -485,6 +495,7 @@ static int start(void)
 	for (i = 0; i < ARRAY_SIZE(levels); i++)
 		table[i].frequency = levels[i].khz;
 	table[i].frequency = CPUFREQ_TABLE_END;
+	cpu_latency_qos_add_request(&quiet_req, PM_QOS_DEFAULT_VALUE);
 	mutex_lock(&lock);
 	ret = set_level(5);	/* 960 MHz, what cpu0 runs at already */
 	mutex_unlock(&lock);
