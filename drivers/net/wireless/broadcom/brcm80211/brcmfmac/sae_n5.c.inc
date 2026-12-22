@@ -15,6 +15,8 @@
 #define SAE_SLOT_LEN	256
 #define SAE_TX_HOOK	0x1892c0
 #define SAE_RX_HOOK	0x18cacc
+#define SAE_AKM_HOOK	0x18c948
+#define SAE_AKM_CODE	0x1800b0	/* right after sae_code */
 #define SAE_POLL_MS	10
 #define SAE_RETRY_MS	300
 #define SAE_TIMEOUT_MS	4000
@@ -32,6 +34,11 @@ static const u8 sae_code[112] = {
 	0x40, 0x01, 0x18, 0x00, 0x50, 0x01, 0x18, 0x00, 0x44, 0x01, 0x18, 0x00, 0x00, 0x02, 0x18, 0x00,
 };
 static const u8 sae_tx_old[4] = { 0x2b, 0xf0, 0x23, 0xb8 }, sae_tx_new[4] = { 0xf6, 0xf7, 0xbe, 0xbe };
+/* akmhook: cmp r3,#8; bne 1f; movs r3,#2; movs r2,#1; 1: uxtb r2,r2; cmp r2,#1; b.w 0x18c94c */
+static const u8 sae_akm_code[16] = {
+	0x08, 0x2b, 0x01, 0xd1, 0x02, 0x23, 0x01, 0x22, 0xd2, 0xb2, 0x01, 0x2a, 0x0c, 0xf0, 0x46, 0xbc,
+};
+static const u8 sae_akm_old[4] = { 0xd2, 0xb2, 0x01, 0x2a }, sae_akm_new[4] = { 0xf3, 0xf7, 0xb2, 0xbb };
 static const u8 sae_rx_old[4] = { 0x2d, 0xe9, 0xf0, 0x43 }, sae_rx_new[4] = { 0xf3, 0xf7, 0xc5, 0xba };
 
 #define SAE_PLCP_LEN	6
@@ -126,6 +133,27 @@ static int sae_patch(struct brcmf_sae *s)
 		err = sae_ram(s, true, SAE_RX_HOOK, hook, 4);
 	}
 out:
+	if (!err) {
+		/* SAE-only networks; a firmware where this place differs keeps working for mixed networks */
+		int e = sae_ram(s, false, SAE_AKM_HOOK, hook, 4);
+
+		if (!e && !memcmp(hook, sae_akm_old, 4)) {
+			memcpy(buf, sae_akm_code, sizeof(sae_akm_code));
+			e = sae_ram(s, true, SAE_AKM_CODE, buf, sizeof(sae_akm_code));
+			memset(buf, 0, 256);
+			if (!e)
+				e = sae_ram(s, false, SAE_AKM_CODE, buf, sizeof(sae_akm_code));
+			if (!e && memcmp(buf, sae_akm_code, sizeof(sae_akm_code)))
+				e = -EIO;
+			if (!e) {
+				memcpy(hook, sae_akm_new, 4);
+				e = sae_ram(s, true, SAE_AKM_HOOK, hook, 4);
+			}
+			pr_info("brcmfmac: SAE: hook for SAE-only networks: %d\n", e);
+		} else if (e || memcmp(hook, sae_akm_new, 4)) {
+			pr_warn("brcmfmac: SAE: no hook for SAE-only networks (%d, %4ph)\n", e, hook);
+		}
+	}
 	kfree(buf);
 	return err;
 }
