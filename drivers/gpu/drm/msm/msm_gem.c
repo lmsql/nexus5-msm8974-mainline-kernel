@@ -258,7 +258,7 @@ static void put_pages(struct drm_gem_object *obj)
 
 		update_device_mem(obj->dev->dev_private, -obj->size);
 
-		if (drm_mm_node_allocated(&msm_obj->vram_node))
+		if (drm_mm_node_allocated(&msm_obj->vram_node) || msm_obj->vram_more)
 			msm_vram_put_pages(obj, msm_obj->pages);
 		else
 			drm_gem_put_pages(obj, msm_obj->pages, true, false);

@@ -219,6 +219,7 @@ struct msm_gem_object {
 	struct list_head node;
 
 	struct drm_mm_node vram_node;	/* see msm_phys.c; lives as long as the pages */
+	struct page *vram_more;		/* or contiguous pages outside the reserved block */
 
 	struct page **pages;
 	struct sg_table *sgt;

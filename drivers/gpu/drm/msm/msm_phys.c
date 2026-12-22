@@ -5,6 +5,7 @@
 #include <linux/highmem.h>
 #include <asm/cacheflush.h>
 #include <linux/dma-mapping.h>
+#include <linux/dma-map-ops.h>
 
 #include "msm_drv.h"
 #include "msm_gem.h"
@@ -13,6 +14,29 @@
 static char *vram = "16m";
 MODULE_PARM_DESC(vram, "Configure VRAM size (for devices without IOMMU/GPUMMU)");
 module_param(vram, charp, 0);
+
+/* The block full: take contiguous pages from the CMA area instead of failing. */
+static bool vram_more = true;
+module_param(vram_more, bool, 0644);
+/* pages in use and their highest count: in the block, outside it; requests outside that failed; slowest in ms */
+static atomic_long_t vram_used, vram_peak, more_used, more_peak, more_failed, more_slowest, more_count, more_ms, more_slow;
+static int vram_stat_get(char *buf, const struct kernel_param *kp)
+{
+	return sysfs_emit(buf, "block %ld MB, peak %ld; outside %ld MB, peak %ld, failed %ld, slowest %ld ms, %ld requests in %ld ms, %ld over 16 ms\n",
+			  atomic_long_read(&vram_used) >> (20 - PAGE_SHIFT), atomic_long_read(&vram_peak) >> (20 - PAGE_SHIFT),
+			  atomic_long_read(&more_used) >> (20 - PAGE_SHIFT), atomic_long_read(&more_peak) >> (20 - PAGE_SHIFT),
+			  atomic_long_read(&more_failed), atomic_long_read(&more_slowest), atomic_long_read(&more_count),
+			  atomic_long_read(&more_ms), atomic_long_read(&more_slow));
+}
+static const struct kernel_param_ops vram_stat_ops = { .get = vram_stat_get };
+module_param_cb(vram_stat, &vram_stat_ops, NULL, 0444);
+static void count(atomic_long_t *used, atomic_long_t *peak, long n)
+{
+	long u = atomic_long_add_return(n, used);
+
+	if (u > atomic_long_read(peak))
+		atomic_long_set(peak, u);
+}
 
 static void phys_detach(struct msm_mmu *mmu) {}
 static void phys_set_stall(struct msm_mmu *mmu, bool enable) {}
@@ -101,6 +125,27 @@ struct page **msm_vram_get_pages(struct drm_gem_object *obj)
 	spin_lock(&priv->vram.lock);
 	ret = drm_mm_insert_node(&priv->vram.mm, &msm_obj->vram_node, npages);
 	spin_unlock(&priv->vram.lock);
+	if (ret && vram_more) {
+		ktime_t t0 = ktime_get();
+		long ms;
+
+		msm_obj->vram_more = dma_alloc_from_contiguous(obj->dev->dev, npages, 0, true);
+		ms = ktime_ms_delta(ktime_get(), t0);
+		atomic_long_inc(&more_count);
+		atomic_long_add(ms, &more_ms);
+		if (ms > 16)
+			atomic_long_inc(&more_slow);
+		if (ms > atomic_long_read(&more_slowest))
+			atomic_long_set(&more_slowest, ms);
+		if (msm_obj->vram_more) {
+			ret = 0;
+			count(&more_used, &more_peak, npages);
+		} else {
+			atomic_long_inc(&more_failed);
+		}
+	} else if (!ret) {
+		count(&vram_used, &vram_peak, npages);
+	}
 	if (ret) {
 		kvfree(p);
 		return ERR_PTR(ret);
@@ -124,9 +169,19 @@ void msm_vram_put_pages(struct drm_gem_object *obj, struct page **pages)
 {
 	struct msm_drm_private *priv = obj->dev->dev_private;
 
-	spin_lock(&priv->vram.lock);
-	drm_mm_remove_node(&to_msm_bo(obj)->vram_node);
-	spin_unlock(&priv->vram.lock);
+	struct msm_gem_object *msm_obj = to_msm_bo(obj);
+	long npages = obj->size >> PAGE_SHIFT;
+
+	if (msm_obj->vram_more) {
+		dma_release_from_contiguous(obj->dev->dev, msm_obj->vram_more, npages);
+		msm_obj->vram_more = NULL;
+		atomic_long_sub(npages, &more_used);
+	} else {
+		spin_lock(&priv->vram.lock);
+		drm_mm_remove_node(&msm_obj->vram_node);
+		spin_unlock(&priv->vram.lock);
+		atomic_long_sub(npages, &vram_used);
+	}
 	kvfree(pages);
 }
 
@@ -134,5 +189,7 @@ u64 msm_vram_addr(struct drm_gem_object *obj)
 {
 	struct msm_drm_private *priv = obj->dev->dev_private;
 
+	if (to_msm_bo(obj)->vram_more)
+		return page_to_phys(to_msm_bo(obj)->vram_more);
 	return priv->vram.paddr + ((u64)to_msm_bo(obj)->vram_node.start << PAGE_SHIFT);
 }
