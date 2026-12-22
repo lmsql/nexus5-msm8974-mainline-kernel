@@ -2,6 +2,8 @@
 /* Devices whose MDP and GPU have no usable IOMMU (msm8974): contiguous buffers from one reserved block,
  * seen by the hardware at their physical address.
  */
+#include <linux/highmem.h>
+#include <asm/cacheflush.h>
 #include <linux/dma-mapping.h>
 
 #include "msm_drv.h"
@@ -104,8 +106,17 @@ struct page **msm_vram_get_pages(struct drm_gem_object *obj)
 		return ERR_PTR(ret);
 	}
 	pfn = PHYS_PFN(msm_vram_addr(obj));
-	for (i = 0; i < npages; i++)
+	for (i = 0; i < npages; i++) {
+		void *v;
+
 		p[i] = pfn_to_page(pfn + i);
+		v = kmap_local_page(p[i]);	/* old pictures and data must not show: clear, and out of the CPU cache */
+		clear_page(v);
+		__cpuc_flush_dcache_area(v, PAGE_SIZE);
+		kunmap_local(v);
+		if (!(i & 255))
+			cond_resched();
+	}
 	return p;
 }
 
