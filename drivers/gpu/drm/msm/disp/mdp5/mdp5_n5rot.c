@@ -26,6 +26,7 @@ MODULE_PARM_DESC(n5rot, "keep DMA0, CTL3 and one SMP block for the rotator (msm8
 #define WB_DST_OP_MODE	0x004
 #define WB_DST_PACK	0x008
 #define WB_DST0_ADDR	0x00c
+#define WB_DST1_ADDR	0x010
 #define WB_DST_YSTRIDE0	0x01c
 #define WB_DST_YSTRIDE1	0x020
 #define WB_WRITE_CONFIG	0x048
@@ -119,7 +120,7 @@ int mdp5_n5rot_ioctl(struct drm_device *dev, void *data, struct drm_file *file)
 	struct mdp5_kms *k;
 	struct drm_framebuffer *src, *dst;
 	const struct msm_format *sf, *df;
-	bool r90 = a->flags & N5_ROT_90;
+	bool r90 = a->flags & N5_ROT_90, yuv;
 	u32 ow, oh, op;
 	int ret;
 
@@ -146,9 +147,18 @@ int mdp5_n5rot_ioctl(struct drm_device *dev, void *data, struct drm_file *file)
 	oh = r90 ? a->sw : a->sh;
 	ret = -EINVAL;
 	if (!a->sw || !a->sh || a->sx + a->sw > src->width || a->sy + a->sh > src->height ||
-	    ow > dst->width || oh > dst->height || sf->fetch_type != MDP_PLANE_INTERLEAVED ||
-	    df->fetch_type != MDP_PLANE_INTERLEAVED || sf->bpp != df->bpp || a->sw > 2048 || a->sh > 2048)
+	    ow > dst->width || oh > dst->height || a->sw > 2048 || a->sh > 2048)
 		goto put;
+	/* video: two planes in, the same two planes out (NV12/NV21, 4:2:0), even numbers only */
+	yuv = sf->fetch_type == MDP_PLANE_PSEUDO_PLANAR;
+	if (yuv) {
+		if (sf != df || sf->chroma_sample != CHROMA_420 || sf->fetch_mode != MDP_FETCH_LINEAR ||
+		    ((a->sx | a->sy | a->sw | a->sh) & 1))
+			goto put;
+	} else if (sf->fetch_type != MDP_PLANE_INTERLEAVED || df->fetch_type != MDP_PLANE_INTERLEAVED ||
+		   sf->bpp != df->bpp) {
+		goto put;
+	}
 
 	mutex_lock(&n5_lock);
 	n5_finish(dev);
@@ -182,9 +192,11 @@ int mdp5_n5rot_ioctl(struct drm_device *dev, void *data, struct drm_file *file)
 		   COND(a->flags & N5_ROT_FLIP_UD, MDP5_PIPE_SRC_OP_MODE_FLIP_UD));
 	mdp5_write(k, REG_MDP5_PIPE_SRC_ADDR_SW_STATUS(SSPP_DMA0), 0);
 	mdp5_write(k, REG_MDP5_PIPE_DECIMATION(SSPP_DMA0), 0);
-	mdp5_write(k, REG_MDP5_PIPE_SRC_STRIDE_A(SSPP_DMA0), MDP5_PIPE_SRC_STRIDE_A_P0(src->pitches[0]));
+	mdp5_write(k, REG_MDP5_PIPE_SRC_STRIDE_A(SSPP_DMA0), MDP5_PIPE_SRC_STRIDE_A_P0(src->pitches[0]) |
+		   COND(yuv, MDP5_PIPE_SRC_STRIDE_A_P1(src->pitches[1])));
 	mdp5_write(k, REG_MDP5_PIPE_SRC_STRIDE_B(SSPP_DMA0), 0);
 	mdp5_write(k, REG_MDP5_PIPE_SRC0_ADDR(SSPP_DMA0), msm_framebuffer_iova(src, 0));
+	mdp5_write(k, REG_MDP5_PIPE_SRC1_ADDR(SSPP_DMA0), yuv ? msm_framebuffer_iova(src, 1) : 0);
 
 	/* the CTL: rotator mode, no layer mixer */
 	mdp5_write(k, REG_MDP5_CTL_LAYER_REG(N5_CTL, 3), 0);
@@ -196,11 +208,12 @@ int mdp5_n5rot_ioctl(struct drm_device *dev, void *data, struct drm_file *file)
 	mdp5_write(k, N5_WB + WB_DST_FORMAT, n5_format(df, true));
 	mdp5_write(k, N5_WB + WB_DST_OP_MODE, op);
 	mdp5_write(k, N5_WB + WB_DST_PACK, n5_pattern(df));
-	mdp5_write(k, N5_WB + WB_DST_YSTRIDE0, dst->pitches[0]);
+	mdp5_write(k, N5_WB + WB_DST_YSTRIDE0, dst->pitches[0] | (yuv ? dst->pitches[1] << 16 : 0));
 	mdp5_write(k, N5_WB + WB_DST_YSTRIDE1, 0);
 	mdp5_write(k, N5_WB + WB_OUT_SIZE, oh << 16 | ow);
 	mdp5_write(k, N5_WB + WB_WRITE_CONFIG, 0x58);
 	mdp5_write(k, N5_WB + WB_DST0_ADDR, msm_framebuffer_iova(dst, 0));
+	mdp5_write(k, N5_WB + WB_DST1_ADDR, yuv ? msm_framebuffer_iova(dst, 1) : 0);
 	mdp5_write(k, N5_WB + WB_SW_STATUS, 0);
 
 	reinit_completion(&n5_done);

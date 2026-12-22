@@ -395,6 +395,11 @@ struct mdp5_smp *mdp5_smp_init(struct mdp5_kms *mdp5_kms, const struct mdp5_smp_
 		set_bit(smp->blk_cnt - 1, b);
 		set_bit(smp->blk_cnt - 1, state->state);
 		update_smp_state(smp, pipe2client(SSPP_DMA0, 0), (mdp5_smp_state_t *)b);
+		/* and the one before it, for the CbCr plane of video pictures */
+		bitmap_zero(b, MAX_SMP_BLOCKS);
+		set_bit(smp->blk_cnt - 2, b);
+		set_bit(smp->blk_cnt - 2, state->state);
+		update_smp_state(smp, pipe2client(SSPP_DMA0, 1), (mdp5_smp_state_t *)b);
 		set_fifo_thresholds(smp, SSPP_DMA0, 1);
 	}
 
