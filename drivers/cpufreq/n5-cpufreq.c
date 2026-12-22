@@ -170,9 +170,11 @@ static int set_uv(u32 uv)
 		dev_err(n5dev, "voltage: asked for %#x, status %#x\n", sel, sts);
 		return -EIO;
 	}
-	/* 1.25 mV/us in the stock kernel; wait for more than that when it rises */
-	if (uv > cur_uv)
-		udelay((uv - cur_uv) / 1000 + 20);
+	/*
+	 * 1.25 mV/us in the stock kernel; wait for more than that, in both directions: a rise asked while the regulator
+	 * was still stepping down from the request before it did not arrive (crash on entering 2265 MHz, 22 Dec).
+	 */
+	udelay(abs_diff(uv, cur_uv) / 1000 + 50);
 	cur_uv = uv;
 	return 0;
 }
