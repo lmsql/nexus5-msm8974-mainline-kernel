@@ -1334,9 +1334,30 @@ static int __init android_uname_setup(char *str)
 }
 __setup("android_uname=", android_uname_setup);
 
+static char android_bpf_uname[65] __ro_after_init;
+
+static int __init android_bpf_uname_setup(char *str)
+{
+	strscpy(android_bpf_uname, str, sizeof(android_bpf_uname));
+	return 1;
+}
+__setup("android_bpf_uname=", android_bpf_uname_setup);
+
+static bool android_bpf_loader(void)
+{
+	return android_bpf_uname[0] &&
+	       (!strcmp(current->comm, "bpfloader") || !strcmp(current->comm, "netbpfload"));
+}
+
 static int override_release(char __user *release, size_t len)
 {
 	int ret = 0;
+
+	if (android_bpf_loader()) {
+		size_t n = strlen(android_bpf_uname) + 1;
+
+		return copy_to_user(release, android_bpf_uname, min(n, len)) ? -EFAULT : 0;
+	}
 
 	if (android_uname[0]) {
 		size_t n = strlen(android_uname) + 1;
@@ -1379,6 +1400,8 @@ SYSCALL_DEFINE1(newuname, struct new_utsname __user *, name)
 	if (override_release(name->release, sizeof(name->release)))
 		return -EFAULT;
 	if (override_architecture(name))
+		return -EFAULT;
+	if (android_bpf_loader() && copy_to_user(name->machine, "aarch64", sizeof("aarch64")))
 		return -EFAULT;
 	return 0;
 }
