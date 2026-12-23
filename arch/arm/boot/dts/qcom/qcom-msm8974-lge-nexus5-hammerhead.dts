@@ -124,6 +124,9 @@
 		reg = <0x6b>;
 		interrupts-extended = <&spmi_bus 0 0xd5 0 IRQ_TYPE_EDGE_FALLING>;
 
+		pinctrl-names = "default";
+		pinctrl-0 = <&charger_int_pin>;
+
 		omit-battery-class;
 
 		usb_otg_vbus: usb-otg-vbus { };
@@ -479,6 +482,17 @@
 		function = "normal";
 
 		bias-pull-up;
+		power-source = <PM8941_GPIO_S3>;
+	};
+
+	/* n5: the charger's interrupt line is open drain at 1.8 V. Left as the PMIC had it (input against VPH with a
+	 * pull-down) it gave one interrupt and then stayed low, so a cable plugged in later was never seen. */
+	charger_int_pin: charger-int-state {
+		pins = "gpio22";
+		function = "normal";
+
+		bias-pull-up;
+		input-enable;
 		power-source = <PM8941_GPIO_S3>;
 	};
 

@@ -1837,6 +1837,10 @@ static irqreturn_t bq24190_irq_handler_thread(int irq, void *data)
 	struct bq24190_dev_info *bdi = data;
 	int error;
 
+	/* n5: a cable that wakes the sleeping phone must keep it up long enough for USB to come up and for Android
+	 * to see the charger, or it is asleep again within 100 ms. */
+	pm_wakeup_event(bdi->dev, 6000);
+
 	bdi->irq_event = true;
 	error = pm_runtime_resume_and_get(bdi->dev);
 	if (error < 0) {

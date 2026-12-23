@@ -1021,6 +1021,14 @@ void start_kernel(void)
 	page_address_init();
 	pr_notice("%s", linux_banner);
 	setup_arch(&command_line);
+	/* n5: a phone that is off and gets a cable is started by the bootloader in charger mode, which this Android
+	 * does not have (it never finishes booting). Start it normally instead. Same length, so in place. */
+	{
+		char *n5m = strstr(boot_command_line, "androidboot.mode=charger");
+
+		if (n5m)
+			memcpy(n5m + 17, "normal ", 7);
+	}
 	mm_core_init_early();
 	/* Static keys and static calls are needed by LSMs */
 	jump_label_init();
