@@ -2177,7 +2177,7 @@ error_power_off:
 }
 EXPORT_SYMBOL_NS_GPL(inv_mpu_core_probe, "IIO_MPU6050");
 
-static int inv_mpu_resume(struct device *dev)
+static int n5_inv_mpu_resume(struct device *dev)
 {
 	struct iio_dev *indio_dev = dev_get_drvdata(dev);
 	struct inv_mpu6050_state *st = iio_priv(indio_dev);
@@ -2223,7 +2223,7 @@ static int inv_mpu_resume(struct device *dev)
 	return result;
 }
 
-static int inv_mpu_suspend(struct device *dev)
+static int n5_inv_mpu_suspend(struct device *dev)
 {
 	struct iio_dev *indio_dev = dev_get_drvdata(dev);
 	struct inv_mpu6050_state *st = iio_priv(indio_dev);
@@ -2278,6 +2278,41 @@ static int inv_mpu_suspend(struct device *dev)
 	}
 
 	return 0;
+}
+
+/*
+ * n5: without wake-on-motion the chip is switched off for sleep, but an interrupt that was already on its way had its
+ * thread read the status later, with the chip and the I2C controller down: "failed to ack interrupt" after a 15 s
+ * stall in suspend_device_irqs(), and that suspend failed. Keep the interrupt off from suspend to resume.
+ */
+static bool n5_irq_off;
+
+static int inv_mpu_suspend(struct device *dev)
+{
+	struct inv_mpu6050_state *st = iio_priv(dev_get_drvdata(dev));
+	bool off = st->irq > 0 && !(device_may_wakeup(dev) && st->chip_config.wom_en);
+	int ret;
+
+	if (off)
+		disable_irq(st->irq);
+	ret = n5_inv_mpu_suspend(dev);
+	if (ret && off)
+		enable_irq(st->irq);
+	else
+		n5_irq_off = off;
+	return ret;
+}
+
+static int inv_mpu_resume(struct device *dev)
+{
+	struct inv_mpu6050_state *st = iio_priv(dev_get_drvdata(dev));
+	int ret = n5_inv_mpu_resume(dev);
+
+	if (n5_irq_off) {
+		n5_irq_off = false;
+		enable_irq(st->irq);
+	}
+	return ret;
 }
 
 static int inv_mpu_runtime_suspend(struct device *dev)

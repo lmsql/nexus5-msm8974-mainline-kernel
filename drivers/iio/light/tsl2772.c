@@ -1881,6 +1881,11 @@ static int tsl2772_suspend(struct device *dev)
 	struct tsl2772_chip *chip = iio_priv(indio_dev);
 	int ret;
 
+	/* n5: as in inv_mpu6050: an interrupt already on its way had its thread read the chip after it and the I2C
+	 * controller were off (-110, a 15 s stall, a failed suspend). Off from suspend to resume. */
+	if (to_i2c_client(dev)->irq > 0)
+		disable_irq(to_i2c_client(dev)->irq);
+
 	ret = tsl2772_chip_off(indio_dev);
 	regulator_bulk_disable(ARRAY_SIZE(chip->supplies), chip->supplies);
 
@@ -1894,12 +1899,14 @@ static int tsl2772_resume(struct device *dev)
 	int ret;
 
 	ret = regulator_bulk_enable(ARRAY_SIZE(chip->supplies), chip->supplies);
-	if (ret < 0)
-		return ret;
+	if (ret >= 0) {
+		usleep_range(TSL2772_BOOT_MIN_SLEEP_TIME, TSL2772_BOOT_MAX_SLEEP_TIME);
+		ret = tsl2772_chip_on(indio_dev);
+	}
+	if (to_i2c_client(dev)->irq > 0)
+		enable_irq(to_i2c_client(dev)->irq);
 
-	usleep_range(TSL2772_BOOT_MIN_SLEEP_TIME, TSL2772_BOOT_MAX_SLEEP_TIME);
-
-	return tsl2772_chip_on(indio_dev);
+	return ret;
 }
 
 static const struct i2c_device_id tsl2772_idtable[] = {
