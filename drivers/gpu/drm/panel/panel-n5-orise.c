@@ -109,12 +109,17 @@ static int n5_unprepare(struct drm_panel *panel)
 }
 
 static const struct drm_display_mode n5_mode = {
-	/* 125496 kHz = 60 Hz with these porches, as the stock phone; 150000 gave 71.7 Hz, 20 % more frames to draw */
-	.clock = 125496,
+	/*
+	 * Command mode: the clock only sets how fast a picture travels to the panel. At 125496 kHz that took
+	 * a whole refresh (16.7 ms), so the next picture always missed the next tearing signal: 30 pictures a
+	 * second at most. 150000 kHz (the mainline value) sends one in 13.9 ms. The wider horizontal total keeps
+	 * the announced rate at 60 Hz (150000000 / (1298 * 1926)); in command mode nothing else uses it.
+	 */
+	.clock = 150000,
 	.hdisplay = 1080,
 	.hsync_start = 1080 + 2,
 	.hsync_end = 1080 + 2 + 2,
-	.htotal = 1080 + 2 + 2 + 2,
+	.htotal = 1080 + 2 + 2 + 214,
 	.vdisplay = 1920,
 	.vsync_start = 1920 + 2,
 	.vsync_end = 1920 + 2 + 2,
