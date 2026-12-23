@@ -532,6 +532,13 @@ static u32 *qcom_slim_ngd_tx_msg_get(struct qcom_slim_ngd_ctrl *ctrl, int len,
 
 	spin_lock_irqsave(&ctrl->tx_buf_lock, flags);
 
+	/* n5: the ADSP is down (reboot, restart) and the buffers are freed: a message from the codec driver
+	 * then wrote to tx_base NULL + offset (oops in qcom_slim_ngd_xfer_msg at reboot). */
+	if (!ctrl->tx_base) {
+		spin_unlock_irqrestore(&ctrl->tx_buf_lock, flags);
+		return NULL;
+	}
+
 	if ((ctrl->tx_tail + 1) % QCOM_SLIM_NGD_DESC_NUM == ctrl->tx_head) {
 		spin_unlock_irqrestore(&ctrl->tx_buf_lock, flags);
 		return NULL;
@@ -817,7 +824,7 @@ static int qcom_slim_ngd_xfer_msg(struct slim_controller *sctrl,
 
 	pbuf = qcom_slim_ngd_tx_msg_get(ctrl, txn->rl, &tx_sent);
 	if (!pbuf) {
-		dev_err(ctrl->dev, "Message buffer unavailable\n");
+		dev_err_ratelimited(ctrl->dev, "Message buffer unavailable\n");
 		return -ENOMEM;
 	}
 
