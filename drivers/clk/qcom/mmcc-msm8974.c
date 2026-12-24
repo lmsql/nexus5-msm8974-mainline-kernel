@@ -7,6 +7,7 @@
 #include <linux/bitops.h>
 #include <linux/err.h>
 #include <linux/platform_device.h>
+#include <linux/pm_domain.h>
 #include <linux/module.h>
 #include <linux/of.h>
 #include <linux/clk-provider.h>
@@ -2357,6 +2358,8 @@ static struct gdsc venus0_gdsc = {
 	.reset_count = 1,
 	.pd = {
 		.name = "venus0",
+		/* off and on are the core reset: do not hold it on until sync_state */
+		.flags = GENPD_FLAG_NO_STAY_ON,
 	},
 	.pwrsts = PWRSTS_ON,
 };
