@@ -378,16 +378,6 @@ static inline u32 jpeg_io_read(struct qcom_jenc_dev *jenc, u32 offset)
 	return readl(jenc->jpeg_base + offset);
 }
 
-static bool n5_trace;
-module_param(n5_trace, bool, 0644);
-static bool n5_dump;
-module_param(n5_dump, bool, 0644);
-static char n5_poke[256];
-module_param_string(n5_poke, n5_poke, sizeof(n5_poke), 0644);
-
-static uint n5_rstmask = 0xffffffff;
-module_param(n5_rstmask, uint, 0644);
-
 static inline void jpeg_io_write(struct qcom_jenc_dev *jenc, u32 offset, u32 value)
 {
 	if (offset == 0x008) {	/* RESET_CMD */
@@ -397,32 +387,24 @@ static inline void jpeg_io_write(struct qcom_jenc_dev *jenc, u32 offset, u32 val
 			last = 0;
 		} else {
 			value &= ~last;
-			value &= n5_rstmask;
 			if (!value)
 				return;
 			last = value;
 		}
 	}
-	if (n5_trace)
-		pr_info("jenc w %03x %08x\n", offset, value);
 	writel(value, jenc->jpeg_base + offset);
 }
 
-static uint n5_corebits;
-module_param(n5_corebits, uint, 0644);
+/* FE_CFG bit 12: Cb/Cr order of the input chroma plane. The vendor value is for NV21. */
+#define MSM8974_FE_CFG_CBCR_SWAP	BIT(12)
 
-static uint n5_cbcr_bit = 0x1000;	/* FE_CFG: Cb/Cr order; the stock value is for NV21 */
-module_param(n5_cbcr_bit, uint, 0644);
-static bool n5_recipe = true;
-module_param(n5_recipe, bool, 0644);
-
-static bool n5_is_8974(struct qcom_jenc_dev *jenc)
+static bool jenc_is_msm8974(struct qcom_jenc_dev *jenc)
 {
 	return of_device_is_compatible(jenc->dev->of_node, "qcom,msm8974-jenc");
 }
 
 /* Stock values; W, H: picture size, S: line length of the input planes. NV12/NV21 only (H2V2). */
-static void n5_8974_setup(struct qcom_jenc_dev *jenc)
+static void jenc_msm8974_setup(struct qcom_jenc_dev *jenc)
 {
 	struct jenc_context *ectx = jenc->actx;
 	struct v4l2_pix_format_mplane *f;
@@ -443,7 +425,7 @@ static void n5_8974_setup(struct qcom_jenc_dev *jenc)
 	writel(0x010a005b, b + 0x00c);
 	fe = 0x0ac3b170;
 	if (f->pixelformat == V4L2_PIX_FMT_NV12M || f->pixelformat == V4L2_PIX_FMT_NV12)
-		fe ^= n5_cbcr_bit;
+		fe ^= MSM8974_FE_CFG_CBCR_SWAP;
 	writel(fe, b + 0x024);
 	writel(0x5508, b + 0x028);
 	writel(((h - 1) << 16) | (st - 1), b + 0x060);
@@ -468,16 +450,10 @@ static void n5_8974_setup(struct qcom_jenc_dev *jenc)
 	writel(0x3fffffff, b + 0x018);
 }
 
-static uint n5_donemask = 0x1;
-static uint n5_donewait;
-module_param(n5_donewait, uint, 0644);
-static uint n5_doneloops;	/* how many reads the last picture needed, for information */
-module_param(n5_doneloops, uint, 0444);
-module_param(n5_donemask, uint, 0644);
-static uint n5_rstwait;		/* last reset wait in us, for information */
-module_param(n5_rstwait, uint, 0444);
+/* INT_STATUS bit 0: the whole frame is written (the session-done bit of the newer cores never comes) */
+#define MSM8974_IRQ_FRAMEDONE	BIT(0)
 
-static void n5_8974_reset(struct qcom_jenc_dev *jenc)
+static void jenc_msm8974_reset(struct qcom_jenc_dev *jenc)
 {
 	void __iomem *b = jenc->jpeg_base;
 	int i;
@@ -491,38 +467,16 @@ static void n5_8974_reset(struct qcom_jenc_dev *jenc)
 			break;
 		udelay(5);
 	}
-	n5_rstwait = i * 5;
 	writel(0x770, b + 0x010);
 	writel(0, b + 0x010);
 	writel(0xffffffff, b + 0x01c);
 	writel(0x1ff8e7f1, b + 0x018);
 }
 
-static void n5_before_start(struct qcom_jenc_dev *jenc)
+static void jenc_before_start(struct qcom_jenc_dev *jenc)
 {
-	char buf[256], *c = buf, *tok;
-	u32 off, val;
-
-	if (n5_recipe && n5_is_8974(jenc))
-		n5_8974_setup(jenc);
-
-	if (n5_corebits)
-		writel(readl(jenc->jpeg_base + 0x00c) | n5_corebits, jenc->jpeg_base + 0x00c);
-
-	strscpy(buf, n5_poke, sizeof(buf));
-	while ((tok = strsep(&c, ",")) != NULL) {
-		if (sscanf(tok, "%x=%x", &off, &val) == 2 && off < 0x400) {
-			pr_info("jenc poke %03x %08x\n", off, val);
-			writel(val, jenc->jpeg_base + (off & ~3u));
-		}
-	}
-	if (n5_dump) {
-		for (off = 0; off < 0x340; off += 4) {
-			val = readl(jenc->jpeg_base + off);
-			if (val)
-				pr_info("jenc r %03x %08x\n", off, val);
-		}
-	}
+	if (jenc_is_msm8974(jenc))
+		jenc_msm8974_setup(jenc);
 }
 
 /*
@@ -751,7 +705,7 @@ static int jpeg_init(struct qcom_jenc_dev *jenc)
 
 static int jpeg_exec(struct qcom_jenc_dev *jenc)
 {
-	n5_before_start(jenc);
+	jenc_before_start(jenc);
 	jpeg_wo_bits(jenc, JPEG_V420_REG_HW_CMD, JPEG_V420_CMD_HW_START_MSK, 1);
 
 	return 0;
@@ -1418,7 +1372,7 @@ static irqreturn_t op_jpeg_irq_bot(int irq, void *data)
 	u32 irq_status;
 	u32 irq_mask;
 
-	bool n5_reset_done = false;
+	bool core_reset_done = false;
 
 	spin_lock_irqsave(&jenc->hw_lock, flags);
 	irq_status = jenc->pending_irq_status;
@@ -1439,34 +1393,21 @@ static irqreturn_t op_jpeg_irq_bot(int irq, void *data)
 			struct qcom_jpeg_buff *frame = &dq->buff[dq->buff_id];
 			size_t out_size;
 
-			if (n5_recipe && n5_is_8974(jenc) && n5_donewait) {
-				u32 a = readl(jenc->jpeg_base + 0x180), b2;
-				int i;
-
-				for (i = 0; i < 50; i++) {
-					usleep_range(n5_donewait, n5_donewait + 50);
-					b2 = readl(jenc->jpeg_base + 0x180);
-					if (b2 == a)
-						break;
-					a = b2;
-				}
-				n5_doneloops = i;
-			}
 			out_size = jpeg_rd_bits(jenc, JPEG_V420_REG_ENC_OUT_SIZE,
 						JPEG_V420_STATUS_OUT_SIZE_BYTES_MSK);
 
 			dev_dbg(jenc->dev, "complete idx:%d addr=%pad size=%zu\n",
 				dq->buff_id, &frame->plns[0].dma, out_size);
 
-			if (n5_recipe && n5_is_8974(jenc)) {
-				n5_8974_reset(jenc);
-				n5_reset_done = true;
+			if (jenc_is_msm8974(jenc)) {
+				jenc_msm8974_reset(jenc);
+				core_reset_done = true;
 			}
 			jenc->enc_hw_irq_cb(ctx, VB2_BUF_STATE_DONE,
 					    out_size + ctx->hdr_cache.size);
 		}
 
-		if (!n5_reset_done)
+		if (!core_reset_done)
 			jpeg_stop(jenc);
 	}
 
@@ -1500,8 +1441,6 @@ static irqreturn_t op_jpeg_irq_top(int irq, void *data)
 	spin_lock_irqsave(&jenc->hw_lock, flags);
 
 	irq_status = jpeg_io_read(jenc, JPEG_V420_REG_INT_STATUS);
-	if (n5_trace)
-		pr_info("jenc irq %08x\n", irq_status);
 	jpeg_wo_bits(jenc, JPEG_V420_REG_INT_CLR, JPEG_V420_IRQ_STATUS_ALL_BITS, irq_status);
 
 	irq_mask = JPEG_V420_IRQ_STATUS_RESET_ACK_MSK;
@@ -1519,7 +1458,7 @@ static irqreturn_t op_jpeg_irq_top(int irq, void *data)
 		return IRQ_HANDLED;
 	}
 
-	if (n5_recipe && n5_is_8974(jenc) && (irq_status & n5_donemask))
+	if (jenc_is_msm8974(jenc) && (irq_status & MSM8974_IRQ_FRAMEDONE))
 		irq_status |= JPEG_V420_IRQ_STATUS_SESSION_DONE_MSK;
 	jenc->pending_irq_status |= irq_status;
 

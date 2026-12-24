@@ -1085,14 +1085,12 @@ static const struct v4l2_file_operations qcom_jpeg_v4l2_file_ops = {
 	.unlocked_ioctl = video_ioctl2,
 };
 
-/* Release callback: free jenc after last fd is closed. */
-static void jenc_v4l2_dev_release(struct v4l2_device *v4l2_dev)
+static void qcom_jpeg_v4l2_unregister(void *data)
 {
-	struct qcom_jenc_dev *jenc = container_of(v4l2_dev, struct qcom_jenc_dev, v4l2_dev);
+	struct qcom_jenc_dev *jenc = data;
 
-	v4l2_device_unregister(&jenc->v4l2_dev);
-	v4l2_m2m_put(jenc->m2m_dev);
-	kfree(jenc);
+	video_unregister_device(jenc->vdev);
+	v4l2_m2m_release(jenc->m2m_dev);
 }
 
 int qcom_jpeg_v4l2_register(struct qcom_jenc_dev *jenc)
@@ -1134,9 +1132,12 @@ int qcom_jpeg_v4l2_register(struct qcom_jenc_dev *jenc)
 
 	video_set_drvdata(jenc->vdev, jenc);
 
-	jenc->v4l2_dev.release = jenc_v4l2_dev_release;
-
 	mutex_unlock(&jenc->dev_mutex);
+
+	/* jenc is devm memory: the v4l2_device is unregistered by the probe's own action, after this one */
+	rc = devm_add_action_or_reset(jenc->dev, qcom_jpeg_v4l2_unregister, jenc);
+	if (rc)
+		return rc;
 
 	dev_dbg(jenc->dev, "device registered as /dev/video%d\n", jenc->vdev->num);
 
