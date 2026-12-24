@@ -21,6 +21,7 @@
 #include <linux/slab.h>
 #include <linux/uaccess.h>
 #include <linux/workqueue.h>
+#include <media/v4l2-ctrls.h>
 #include <media/v4l2-device.h>
 #include <media/v4l2-ioctl.h>
 #include <media/v4l2-mem2mem.h>
@@ -75,7 +76,12 @@ struct n5cpp_ctx {
 	struct n5cpp *c;
 	u32 width, height, fourcc, in_stride, out_stride;
 	u32 colorspace, xfer_func, ycbcr_enc, quantization;
+	struct v4l2_ctrl_handler ctrls;
+	u32 denoise, sharpen;	/* percent of the recorded stock setting */
 };
+
+#define N5CPP_CID_DENOISE	(V4L2_CID_USER_BASE + 0x10f0)
+#define N5CPP_CID_SHARPEN	(V4L2_CID_USER_BASE + 0x10f1)
 
 struct n5cpp {
 	struct device *dev;
@@ -428,6 +434,33 @@ static unsigned int n5cpp_build_msg(struct n5cpp *c, struct n5cpp_ctx *ctx, u32 
 
 	w[0] = CMD_PROCESS_FRAME;
 	memcpy(m, c->hdr, sizeof(c->hdr));
+	/*
+	 * Words 43..66: per plane four levels of (inverse threshold) and four of (threshold << 8 | weight). A larger
+	 * threshold removes stronger noise; all zero switches the denoiser off.
+	 */
+	if (ctx->denoise != 100) {
+		for (n = 43; n < 67; n++) {
+			u32 v = m[n];
+
+			if (!ctx->denoise)
+				v = 0;
+			else if ((n - 43) % 8 < 4)
+				v = max(1U, v * 100 / ctx->denoise);
+			else
+				v = min(0xffffffU, (v >> 8) * ctx->denoise / 100) << 8 | (v & 0xff);
+			m[n] = v;
+		}
+	}
+	/* words 73..104: sharpening kernels, a signed 16 bit and a signed 12 bit coefficient each; zero = no sharpening */
+	if (ctx->sharpen != 100) {
+		for (n = 73; n < 105; n++) {
+			int hi = (s16)(m[n] >> 16), lo = sign_extend32(m[n], 11);
+
+			hi = hi * (int)ctx->sharpen / 100;
+			lo = lo * (int)ctx->sharpen / 100;
+			m[n] = (u32)(hi & 0xffff) << 16 | (lo & 0xfff);
+		}
+	}
 	ny = n5cpp_plane(m + HDR_WORDS, ctx->width, 1, ctx->height, in, ctx->in_stride, out, ctx->out_stride, 26, 4);
 	nc = n5cpp_plane(m + HDR_WORDS + ny * STRIPE_WORDS, ctx->width / 2, 2, ctx->height / 2,
 			 in + ctx->in_stride * ctx->height, ctx->in_stride,
@@ -629,6 +662,27 @@ static int n5cpp_querycap(struct file *file, void *priv, struct v4l2_capability 
 	return 0;
 }
 
+static int n5cpp_s_ctrl(struct v4l2_ctrl *ctrl)
+{
+	struct n5cpp_ctx *ctx = container_of(ctrl->handler, struct n5cpp_ctx, ctrls);
+
+	if (ctrl->id == N5CPP_CID_DENOISE)
+		ctx->denoise = ctrl->val;
+	else if (ctrl->id == N5CPP_CID_SHARPEN)
+		ctx->sharpen = ctrl->val;
+	return 0;
+}
+
+static const struct v4l2_ctrl_ops n5cpp_ctrl_ops = { .s_ctrl = n5cpp_s_ctrl };
+static const struct v4l2_ctrl_config n5cpp_ctrl_denoise = {
+	.ops = &n5cpp_ctrl_ops, .id = N5CPP_CID_DENOISE, .name = "Denoise strength", .type = V4L2_CTRL_TYPE_INTEGER,
+	.min = 0, .max = 1600, .step = 1, .def = 100,
+};
+static const struct v4l2_ctrl_config n5cpp_ctrl_sharpen = {
+	.ops = &n5cpp_ctrl_ops, .id = N5CPP_CID_SHARPEN, .name = "Sharpening strength", .type = V4L2_CTRL_TYPE_INTEGER,
+	.min = 0, .max = 100, .step = 1, .def = 100,	/* more than the stock setting overflows */
+};
+
 static const struct v4l2_ioctl_ops n5cpp_ioctl_ops = {
 	.vidioc_querycap = n5cpp_querycap,
 	.vidioc_enum_fmt_vid_cap = n5cpp_enum_fmt,
@@ -746,6 +800,7 @@ static int n5cpp_open(struct file *file)
 	ctx->fourcc = V4L2_PIX_FMT_NV12;
 	ctx->in_stride = ctx->out_stride = 1280;
 	ctx->colorspace = V4L2_COLORSPACE_JPEG;
+	ctx->denoise = ctx->sharpen = 100;
 
 	mutex_lock(&c->vlock);
 	if (!c->users) {
@@ -758,9 +813,14 @@ static int n5cpp_open(struct file *file)
 	if (ret)
 		goto unlock;
 	v4l2_fh_init(&ctx->fh, &c->vdev);
-	ctx->fh.m2m_ctx = v4l2_m2m_ctx_init(c->m2m, ctx, n5cpp_queue_init);
+	v4l2_ctrl_handler_init(&ctx->ctrls, 2);
+	v4l2_ctrl_new_custom(&ctx->ctrls, &n5cpp_ctrl_denoise, NULL);
+	v4l2_ctrl_new_custom(&ctx->ctrls, &n5cpp_ctrl_sharpen, NULL);
+	ctx->fh.ctrl_handler = &ctx->ctrls;
+	ctx->fh.m2m_ctx = ctx->ctrls.error ? ERR_PTR(ctx->ctrls.error) : v4l2_m2m_ctx_init(c->m2m, ctx, n5cpp_queue_init);
 	if (IS_ERR(ctx->fh.m2m_ctx)) {
 		ret = PTR_ERR(ctx->fh.m2m_ctx);
+		v4l2_ctrl_handler_free(&ctx->ctrls);
 		v4l2_fh_exit(&ctx->fh);
 		if (!c->users) {
 			mutex_lock(&c->lock);
@@ -787,6 +847,7 @@ static int n5cpp_release(struct file *file)
 	v4l2_m2m_ctx_release(ctx->fh.m2m_ctx);
 	v4l2_fh_del(&ctx->fh, file);
 	v4l2_fh_exit(&ctx->fh);
+	v4l2_ctrl_handler_free(&ctx->ctrls);
 	if (!--c->users) {
 		cancel_delayed_work_sync(&c->timeout);
 		mutex_lock(&c->lock);
