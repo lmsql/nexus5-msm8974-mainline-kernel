@@ -126,6 +126,30 @@ static s32 brcmf_btcoex_params_read(struct brcmf_if *ifp, u32 addr, u32 *data)
 	return brcmf_fil_iovar_int_query(ifp, "btc_params", data);
 }
 
+/*
+ * Firmware 6.37.39.113 gives a Bluetooth inquiry most of the air time at
+ * 2.4 GHz: while Bluetooth searches for devices, most Wi-Fi packets are lost.
+ * Without bit 9 of coexistence parameter 50, Wi-Fi keeps its packets.
+ * The firmware takes the value only while it is up.
+ */
+void brcmf_btcoex_fw_fix(struct brcmf_if *ifp)
+{
+	char ver[200];
+	u32 val;
+
+	/* drvr->fwver holds the FWID, not the version: ask the firmware */
+	memset(ver, 0, sizeof(ver));
+	if (brcmf_fil_iovar_data_get(ifp, "ver", ver, sizeof(ver) - 1) ||
+	    !strstr(ver, "6.37.39.113"))
+		return;
+	if (brcmf_btcoex_params_read(ifp, 50, &val) || !(val & 0x200))
+		return;
+	if (brcmf_btcoex_params_write(ifp, 50, val & ~0x200))
+		brcmf_err("btc_params 50 was not set\n");
+	else
+		pr_info("brcmfmac: btc_params 50: %x -> %x\n", val, val & ~0x200);
+}
+
 /**
  * brcmf_btcoex_boost_wifi() - control BT SCO/eSCO parameters
  * @btci: BT coex info

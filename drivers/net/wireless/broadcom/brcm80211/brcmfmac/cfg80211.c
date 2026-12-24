@@ -5351,6 +5351,7 @@ brcmf_cfg80211_start_ap(struct wiphy *wiphy, struct net_device *ndev,
 			bphy_err(drvr, "BRCMF_C_UP error (%d)\n", err);
 			goto exit;
 		}
+		brcmf_btcoex_fw_fix(ifp);
 
 		if (crypto->psk) {
 			brcmf_dbg(INFO, "using PSK offload\n");
@@ -5516,6 +5517,7 @@ static int brcmf_cfg80211_stop_ap(struct wiphy *wiphy, struct net_device *ndev,
 		err = brcmf_fil_cmd_int_set(ifp, BRCMF_C_UP, 1);
 		if (err < 0)
 			bphy_err(drvr, "BRCMF_C_UP error %d\n", err);
+		brcmf_btcoex_fw_fix(ifp);
 
 		brcmf_vif_clear_mgmt_ies(ifp->vif);
 	} else {
@@ -8296,6 +8298,7 @@ brcmf_cfg80211_dump_survey(struct wiphy *wiphy, struct net_device *ndev,
 		brcmf_err("set interface up failed, err = %d\n", err);
 		goto exit;
 	}
+	brcmf_btcoex_fw_fix(ifp);
 
 	/* Get noise value */
 	err = brcmf_fil_cmd_int_get(ifp, BRCMF_C_GET_PHY_NOISE, &noise);

@@ -17,6 +17,7 @@
 #include "fwil.h"
 #include "fwil_types.h"
 #include "p2p.h"
+#include "btcoex.h"
 #include "cfg80211.h"
 #include "feature.h"
 
@@ -460,6 +461,7 @@ static int brcmf_p2p_set_firmware(struct brcmf_if *ifp, u8 *p2p_mac)
 	brcmf_fil_cmd_int_set(ifp, BRCMF_C_DOWN, 1);
 	brcmf_fil_iovar_int_set(ifp, "apsta", 1);
 	brcmf_fil_cmd_int_set(ifp, BRCMF_C_UP, 1);
+	brcmf_btcoex_fw_fix(ifp);
 
 	/* In case of COB type, firmware has default mac address
 	 * After Initializing firmware, we have to set current mac address to

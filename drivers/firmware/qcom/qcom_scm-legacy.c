@@ -11,6 +11,10 @@
 #include <linux/err.h>
 #include <linux/firmware/qcom/qcom_scm.h>
 #include <linux/arm-smccc.h>
+#include <linux/panic_notifier.h>
+#include <linux/notifier.h>
+#include <linux/sched/clock.h>
+#include <linux/init.h>
 #include <linux/dma-mapping.h>
 
 #include "qcom_scm.h"
@@ -107,6 +111,41 @@ static inline void *scm_legacy_get_response_buffer(
 	return (void *)rsp + le32_to_cpu(rsp->buf_offset);
 }
 
+struct n5_scm_rec { u32 svc, cmd; u64 t_in, t_out; };
+static struct n5_scm_rec n5_scm_last[NR_CPUS];
+
+static int n5_scm_panic(struct notifier_block *nb, unsigned long e, void *p)
+{
+	int c;
+
+	for (c = 0; c < nr_cpu_ids; c++) {
+		struct n5_scm_rec *r = &n5_scm_last[c];
+
+		if (r->t_in)
+			pr_emerg("n5 scm: cpu%d last call svc 0x%x cmd 0x%x in %llu ns out %llu ns%s\n",
+				 c, r->svc, r->cmd, r->t_in, r->t_out,
+				 r->t_out < r->t_in ? "  <-- STILL INSIDE" : "");
+	}
+	return NOTIFY_DONE;
+}
+
+static struct notifier_block n5_scm_nb = { .notifier_call = n5_scm_panic };
+
+static int __init n5_scm_init(void)
+{
+	atomic_notifier_chain_register(&panic_notifier_list, &n5_scm_nb);
+	return 0;
+}
+late_initcall(n5_scm_init);
+
+static inline struct n5_scm_rec *n5_scm_in(u32 svc, u32 cmd)
+{
+	struct n5_scm_rec *r = &n5_scm_last[raw_smp_processor_id()];
+
+	r->svc = svc; r->cmd = cmd; r->t_in = local_clock();
+	return r;
+}
+
 static void __scm_legacy_do(const struct arm_smccc_args *smc,
 			    struct arm_smccc_res *res)
 {
@@ -174,7 +213,15 @@ int scm_legacy_call(struct device *dev, const struct qcom_scm_desc *desc,
 	smc.args[2] = cmd_phys;
 
 	mutex_lock(&qcom_scm_lock);
-	__scm_legacy_do(&smc, &smc_res);
+	{
+		struct n5_scm_rec *r;
+
+		preempt_disable();
+		r = n5_scm_in(desc->svc, desc->cmd);
+		__scm_legacy_do(&smc, &smc_res);
+		r->t_out = local_clock();
+		preempt_enable();
+	}
 	if (smc_res.a0)
 		ret = qcom_scm_remap_error(smc_res.a0);
 	mutex_unlock(&qcom_scm_lock);
@@ -231,10 +278,15 @@ int scm_legacy_call_atomic(struct device *unused,
 
 	BUG_ON(arglen > SCM_LEGACY_ATOMIC_N_REG_ARGS);
 
+	if (desc->svc != 1)
+		n5_scm_in(desc->svc, desc->cmd);
 	arm_smccc_smc(SCM_LEGACY_ATOMIC_ID(desc->svc, desc->cmd, arglen),
 		      (unsigned long)&context_id,
 		      desc->args[0], desc->args[1], desc->args[2],
 		      desc->args[3], desc->args[4], 0, &smc_res);
+
+	if (desc->svc != 1)
+		n5_scm_last[raw_smp_processor_id()].t_out = local_clock();
 
 	if (res) {
 		res->result[0] = smc_res.a1;
