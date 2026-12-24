@@ -1346,6 +1346,7 @@ static const struct qcom_iommu_bfb_reg msm8974_vfe_bfb[] = {
 static const struct qcom_iommu_sid msm8974_vfe_sids[] = {
 	{ .cbndx = 0, .sid = 0 },	/* VFE0 */
 	{ .cbndx = 1, .sid = 1 },	/* VFE1 */
+	{ .cbndx = 2, .sid = 2 },	/* CPP */
 };
 
 static const struct qcom_iommu_cfg msm8974_vfe_cfg = {

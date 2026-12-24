@@ -2446,6 +2446,7 @@
 				 <&mmcc CAMSS_MICRO_AHB_CLK>;
 			clock-names = "top_ahb", "vfe", "iface", "core", "cpp_iface", "bus", "micro_iface";
 			power-domains = <&mmcc CAMSS_VFE_GDSC>;
+			iommus = <&vfe_iommu 2>;
 		};
 
 		jpeg_iommu: iommu@fda64000 {
@@ -2492,7 +2493,7 @@
 			#address-cells = <1>;
 			#size-cells = <1>;
 			#iommu-cells = <1>;
-			ranges = <0 0xfda4c000 0x2000>;
+			ranges = <0 0xfda4c000 0x3000>;
 
 			clocks = <&mmcc CAMSS_VFE_VFE_AHB_CLK>,
 				 <&mmcc CAMSS_VFE_VFE_AXI_CLK>,
@@ -2511,6 +2512,13 @@
 			iommu-ctx@1000 {
 				compatible = "qcom,msm-iommu-v1-ns";
 				reg = <0x1000 0x1000>;
+				interrupts = <GIC_SPI 65 IRQ_TYPE_LEVEL_HIGH>;
+			};
+
+			/* CPP */
+			iommu-ctx@2000 {
+				compatible = "qcom,msm-iommu-v1-ns";
+				reg = <0x2000 0x1000>;
 				interrupts = <GIC_SPI 65 IRQ_TYPE_LEVEL_HIGH>;
 			};
 		};
