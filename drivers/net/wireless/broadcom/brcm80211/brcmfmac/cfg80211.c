@@ -4604,6 +4604,7 @@ brcmf_configure_wpaie(struct brcmf_if *ifp,
 		      const struct brcmf_vs_tlv *wpa_ie,
 		      bool is_rsn_ie)
 {
+	bool n5_sae = false;
 	struct brcmf_pub *drvr = ifp->drvr;
 	u32 auth = 0; /* d11 open authentication */
 	u16 count;
@@ -4743,7 +4744,12 @@ brcmf_configure_wpaie(struct brcmf_if *ifp,
 				break;
 			case RSN_AKM_SAE:
 				brcmf_dbg(TRACE, "RSN_AKM_SAE\n");
-				wpa_auth |= WPA3_AUTH_SAE_PSK;
+				if (ifp->drvr->config->sae) {
+					n5_sae = true;
+					wpa_auth |= WPA2_AUTH_PSK;
+				} else {
+					wpa_auth |= WPA3_AUTH_SAE_PSK;
+				}
 				break;
 			default:
 				bphy_err(drvr, "Invalid key mgmt info\n");
@@ -4770,7 +4776,8 @@ brcmf_configure_wpaie(struct brcmf_if *ifp,
 				 * combination with WPA2_AUTH_PSK_SHA256,
 				 * WPA2_AUTH_1X_SHA256, or WPA3_AUTH_SAE_PSK.
 				 */
-				if (!(wpa_auth & (WPA2_AUTH_PSK_SHA256 |
+				if (!n5_sae &&
+				    !(wpa_auth & (WPA2_AUTH_PSK_SHA256 |
 						  WPA2_AUTH_1X_SHA256 |
 						  WFA_AUTH_DPP |
 						  WPA3_AUTH_SAE_PSK))) {
@@ -4838,6 +4845,12 @@ brcmf_configure_wpaie(struct brcmf_if *ifp,
 		if (err < 0) {
 			bphy_err(drvr, "mfp error %d\n", err);
 			goto exit;
+		}
+		if (n5_sae) {
+			err = brcmf_fil_bsscfg_int_set(ifp, "mfp_sha256", 1);
+			pr_info("brcmfmac: SAE AP: wpa_auth %x mfp %d mfp_sha256 (%d)\n", wpa_auth, mfp, err);
+			if (err < 0)
+				goto exit;
 		}
 	}
 	/* set upper-layer auth */
@@ -5144,6 +5157,9 @@ brcmf_config_ap_mgmt_ie(struct brcmf_cfg80211_vif *vif,
 	return err;
 }
 
+static int brcmf_sae_ap_start(struct brcmf_if *ifp, struct cfg80211_ap_settings *settings);
+static void brcmf_sae_ap_stop(struct brcmf_if *ifp);
+
 static s32
 brcmf_parse_configure_security(struct brcmf_if *ifp,
 			       struct cfg80211_ap_settings *settings,
@@ -5361,6 +5377,12 @@ brcmf_cfg80211_start_ap(struct wiphy *wiphy, struct net_device *ndev,
 			goto exit;
 		}
 
+		err = brcmf_sae_ap_start(ifp, settings);
+		if (err < 0) {
+			bphy_err(drvr, "SAE AP error %d\n", err);
+			goto exit;
+		}
+
 		/* On DOWN the firmware removes the WEP keys, reconfigure
 		 * them if they were set.
 		 */
@@ -5428,6 +5450,8 @@ brcmf_cfg80211_start_ap(struct wiphy *wiphy, struct net_device *ndev,
 	brcmf_net_setcarrier(ifp, true);
 
 exit:
+	if (err)
+		brcmf_sae_ap_stop(ifp);
 	if ((err) && (!mbss)) {
 		brcmf_set_mpc(ifp, 1);
 		brcmf_configure_arp_nd_offload(ifp, true);
@@ -5452,6 +5476,7 @@ static int brcmf_cfg80211_stop_ap(struct wiphy *wiphy, struct net_device *ndev,
 		/* Due to most likely deauths outstanding we sleep */
 		/* first to make sure they get processed by fw. */
 		msleep(400);
+		brcmf_sae_ap_stop(ifp);
 
 		if (profile->use_fwauth != BIT(BRCMF_PROFILE_FWAUTH_NONE)) {
 			struct cfg80211_crypto_settings crypto = {};
@@ -6884,9 +6909,9 @@ static void brcmf_register_event_handlers(struct brcmf_cfg80211_info *cfg)
 	brcmf_fweh_register(cfg->pub, BRCMF_E_ACTION_FRAME_RX,
 			    brcmf_p2p_notify_action_frame_rx);
 	brcmf_fweh_register(cfg->pub, BRCMF_E_ACTION_FRAME_COMPLETE,
-			    brcmf_p2p_notify_action_tx_complete);
+			    brcmf_sae_af_event);
 	brcmf_fweh_register(cfg->pub, BRCMF_E_ACTION_FRAME_OFF_CHAN_COMPLETE,
-			    brcmf_p2p_notify_action_tx_complete);
+			    brcmf_sae_af_event);
 	brcmf_fweh_register(cfg->pub, BRCMF_E_PSK_SUP,
 			    brcmf_notify_connect_status);
 	brcmf_fweh_register(cfg->pub, BRCMF_E_RSSI, brcmf_notify_rssi);
