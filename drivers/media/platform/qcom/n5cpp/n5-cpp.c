@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
- * n5-cpp: Qualcomm camera post processor (CPP) of MSM8974, test bench.
+ * n5-cpp: Qualcomm camera post processor (CPP) of MSM8974.
+ * A V4L2 mem2mem device: a picture (NV12/NV21) goes in, the denoised and sharpened picture of the same size comes out.
  * Powers the block, loads the firmware into its microcontroller and gives a
  * debugfs bench (n5cpp/): power, info, msg (words to the micro), rx (its
  * answers), in and out (two image buffers behind the IOMMU). Register offsets and the boot handshake
@@ -19,6 +20,13 @@
 #include <linux/pm_runtime.h>
 #include <linux/slab.h>
 #include <linux/uaccess.h>
+#include <linux/workqueue.h>
+#include <media/v4l2-device.h>
+#include <media/v4l2-ioctl.h>
+#include <media/v4l2-mem2mem.h>
+#include <media/videobuf2-dma-contig.h>
+
+#include "n5-cpp-hdr.h"
 
 #define MICRO_HW_VERSION	0x00
 #define MICRO_IRQGEN_STAT	0x04
@@ -45,10 +53,29 @@
 
 static char *fw_name = "cpp_firmware_v1_2_0.fw";
 module_param(fw_name, charp, 0644);
-static unsigned int buf_mb = 8;
+static unsigned int buf_mb;
 module_param(buf_mb, uint, 0644);
 
 #define RXLOG 1024
+
+#define CMD_PROCESS_FRAME	0x6
+#define MSG_ID_FRAME_ACK	0x2
+#define HDR_WORDS		130
+#define STRIPE_WORDS		27
+#define MAX_STRIPES		24
+#define STRIPE_MAX_UNITS	428	/* widest stripe the stock library makes */
+#define MIN_W	64
+#define MIN_H	64
+#define MAX_W	3280
+#define MAX_H	2464
+
+struct n5cpp;
+struct n5cpp_ctx {
+	struct v4l2_fh fh;
+	struct n5cpp *c;
+	u32 width, height, fourcc, in_stride, out_stride;
+	u32 colorspace, xfer_func, ycbcr_enc, quantization;
+};
 
 struct n5cpp {
 	struct device *dev;
@@ -61,10 +88,22 @@ struct n5cpp {
 	spinlock_t rxlock;
 	u32 rx[RXLOG];
 	unsigned int rxn, irqs;
+	u64 t_msg, t_ack;
 	void *in, *out;
 	dma_addr_t in_iova, out_iova;
 	size_t size;
 	struct dentry *dbg;
+	/* the video device */
+	struct v4l2_device v4l2;
+	struct video_device vdev;
+	struct v4l2_m2m_dev *m2m;
+	struct mutex vlock;
+	struct n5cpp_ctx *cur;		/* job the micro works on; under rxlock */
+	struct delayed_work timeout;
+	unsigned int users, frames, timeouts;
+	u32 win[6], seq;
+	u32 hdr[HDR_WORDS];
+	u32 msg[1 + HDR_WORDS + MAX_STRIPES * STRIPE_WORDS + 1];
 };
 
 static u32 cpp_read(struct n5cpp *c)
@@ -176,21 +215,32 @@ static int cpp_boot(struct n5cpp *c)
 	return cpp_poll(c, MSG_ID_TRAILER, "version: trailer");
 }
 
+static void n5cpp_job_done(struct n5cpp *c, struct n5cpp_ctx *ctx, enum vb2_buffer_state state);
+
 static irqreturn_t n5cpp_irq(int irq, void *data)
 {
 	struct n5cpp *c = data;
 	u32 st = readl(c->base + MICRO_IRQGEN_STAT), n, i;
 	unsigned long flags;
+	struct n5cpp_ctx *done = NULL;
 
 	spin_lock_irqsave(&c->rxlock, flags);
 	c->irqs++;
 	if (st & 0x8) {
+		c->t_ack = ktime_get_ns();
 		n = readl(c->base + MICRO_FIFO_TX_STAT) >> 2;
 		for (i = 0; i < n && i < 64; i++) {
 			u32 v = readl(c->base + MICRO_FIFO_TX_DATA);
 
 			if (c->rxn < RXLOG)
 				c->rx[c->rxn++] = v;
+			memmove(c->win, c->win + 1, sizeof(c->win) - 4);
+			c->win[5] = v;
+			if (v == MSG_ID_TRAILER && c->win[0] == MSG_ID_CMD && c->win[1] == 3 &&
+			    c->win[2] == MSG_ID_FRAME_ACK && c->cur) {
+				done = c->cur;
+				c->cur = NULL;
+			}
 		}
 	}
 	if ((st & 0x7c0) && c->rxn + 2 <= RXLOG) {
@@ -199,6 +249,10 @@ static irqreturn_t n5cpp_irq(int irq, void *data)
 	}
 	spin_unlock_irqrestore(&c->rxlock, flags);
 	writel(st, c->base + MICRO_IRQGEN_CLR);
+	if (done) {
+		cancel_delayed_work(&c->timeout);
+		n5cpp_job_done(c, done, VB2_BUF_STATE_DONE);
+	}
 	return IRQ_HANDLED;
 }
 
@@ -262,9 +316,11 @@ static ssize_t msg_write(struct file *f, const char __user *u, size_t n, loff_t 
 	if (IS_ERR(w))
 		return PTR_ERR(w);
 	mutex_lock(&c->lock);
-	if (c->on)
+	if (c->on) {
+		c->t_msg = ktime_get_ns();
 		for (i = 0; i < n / 4; i++)
 			cpp_write(c, w[i]);
+	}
 	mutex_unlock(&c->lock);
 	kfree(w);
 	return c->on ? n : -ENODEV;
@@ -295,7 +351,9 @@ static int info_show(struct seq_file *s, void *d)
 {
 	struct n5cpp *c = s->private;
 
-	seq_printf(s, "on %d fw %08x irqs %u size %zu in %pad out %pad\n", c->on, c->fw_version, c->irqs,
+	seq_printf(s, "users %u frames %u timeouts %u\n", c->users, c->frames, c->timeouts);
+	seq_printf(s, "on %d fw %08x irqs %u last_us %u size %zu in %pad out %pad\n", c->on, c->fw_version, c->irqs,
+		   (u32)(c->t_ack - c->t_msg) / 1000,
 		   c->size, &c->in_iova, &c->out_iova);
 	if (c->on)
 		seq_printf(s, "irq stat %08x mask %08x tx stat %08x rx stat %08x\n",
@@ -321,9 +379,489 @@ static ssize_t buf_write(struct file *f, const char __user *u, size_t n, loff_t 
 	return simple_write_to_buffer(p, c->size, o, u, n);
 }
 
+/*
+ * The frame message. A plane is cut into vertical stripes of at most STRIPE_MAX_UNITS output units (Y: pixels,
+ * CbCr: pairs). A stripe also reads "ovl" units of its neighbours so that the filters have context; the first crop
+ * (after denoise) keeps "margin" of that, the second crop (after sharpening) leaves exactly the stripe.
+ * The word layout was read out of messages recorded from the stock camera; for 1280x960 this gives the same words.
+ */
+static unsigned int n5cpp_plane(u32 *m, unsigned int units, unsigned int bpu, unsigned int hp, u32 in, u32 in_stride,
+				u32 out, u32 out_stride, unsigned int ovl, unsigned int margin)
+{
+	unsigned int ns = DIV_ROUND_UP(units, STRIPE_MAX_UNITS), i, xs = 0;
+
+	for (i = 0; i < ns; i++, m += STRIPE_WORDS) {
+		unsigned int ow = DIV_ROUND_UP(units - xs, ns - i);
+		unsigned int l = i ? ovl : 0, r = i < ns - 1 ? ovl : 0;
+		unsigned int ml = l ? margin : 0, mr = r ? margin : 0;
+		unsigned int c0 = l - ml, iw = ml + ow + mr;
+
+		memset(m, 0, STRIPE_WORDS * sizeof(*m));
+		m[0] = 2 * ow - 1;
+		m[1] = 0x10000 | (ow - 1);
+		m[2] = 1;
+		m[3] = 1;
+		m[4] = (2 * ow + 1) << 16;
+		m[5] = in + (xs - l) * bpu;
+		m[6] = m[8] = (hp - 1) << 16 | (l + ow + r - 1);
+		m[7] = in_stride;
+		m[11] = m[12] = m[13] = m[14] = out + xs * bpu;
+		m[15] = hp << 16 | (ow * bpu);
+		m[16] = out_stride;
+		m[17] = hp / 2 - 1;
+		m[18] = ow * bpu;
+		m[19] = 2;
+		m[21] = (c0 + iw - 1) << 16 | c0;
+		m[22] = (hp - 1) << 16;
+		m[23] = (hp - 1) << 16 | (iw - 1);
+		m[25] = (ml + ow - 1) << 16 | ml;
+		m[26] = (hp - 1) << 16;
+		xs += ow;
+	}
+	return ns;
+}
+
+static unsigned int n5cpp_build_msg(struct n5cpp *c, struct n5cpp_ctx *ctx, u32 in, u32 out)
+{
+	u32 *w = c->msg, *m = w + 1;
+	unsigned int ny, nc, n;
+
+	w[0] = CMD_PROCESS_FRAME;
+	memcpy(m, c->hdr, sizeof(c->hdr));
+	ny = n5cpp_plane(m + HDR_WORDS, ctx->width, 1, ctx->height, in, ctx->in_stride, out, ctx->out_stride, 26, 4);
+	nc = n5cpp_plane(m + HDR_WORDS + ny * STRIPE_WORDS, ctx->width / 2, 2, ctx->height / 2,
+			 in + ctx->in_stride * ctx->height, ctx->in_stride,
+			 out + ctx->out_stride * ctx->height, ctx->out_stride, 22, 0);
+	n = HDR_WORDS + (ny + nc) * STRIPE_WORDS;
+	m[n++] = MSG_ID_TRAILER;
+	m[0] = MSG_ID_CMD;
+	m[1] = n - 3;
+	m[2] = CMD_PROCESS_FRAME;
+	m[3] = ++c->seq;
+	m[4] = 0;
+	m[12] = ny | nc << 10;
+	return n + 1;
+}
+
+static inline struct n5cpp_ctx *n5cpp_file2ctx(struct file *file)
+{
+	return container_of(file_to_v4l2_fh(file), struct n5cpp_ctx, fh);
+}
+
+static void n5cpp_job_done(struct n5cpp *c, struct n5cpp_ctx *ctx, enum vb2_buffer_state state)
+{
+	struct vb2_v4l2_buffer *src = v4l2_m2m_src_buf_remove(ctx->fh.m2m_ctx);
+	struct vb2_v4l2_buffer *dst = v4l2_m2m_dst_buf_remove(ctx->fh.m2m_ctx);
+
+	if (src && dst) {
+		v4l2_m2m_buf_copy_metadata(src, dst);
+		vb2_set_plane_payload(&dst->vb2_buf, 0, ctx->out_stride * ctx->height * 3 / 2);
+	}
+	if (src)
+		v4l2_m2m_buf_done(src, state);
+	if (dst)
+		v4l2_m2m_buf_done(dst, state);
+	c->frames++;
+	v4l2_m2m_job_finish(c->m2m, ctx->fh.m2m_ctx);
+}
+
+/* the micro did not answer: restart it, then give the buffers back as failed */
+static void n5cpp_timeout(struct work_struct *work)
+{
+	struct n5cpp *c = container_of(to_delayed_work(work), struct n5cpp, timeout);
+	struct n5cpp_ctx *ctx;
+	unsigned long flags;
+
+	spin_lock_irqsave(&c->rxlock, flags);
+	ctx = c->cur;
+	c->cur = NULL;
+	spin_unlock_irqrestore(&c->rxlock, flags);
+	if (!ctx)
+		return;
+	c->timeouts++;
+	dev_err(c->dev, "no answer to frame %u, restarting the micro\n", c->seq);
+	mutex_lock(&c->lock);
+	n5cpp_power(c, false);
+	n5cpp_power(c, true);
+	mutex_unlock(&c->lock);
+	n5cpp_job_done(c, ctx, VB2_BUF_STATE_ERROR);
+}
+
+static void n5cpp_device_run(void *priv)
+{
+	struct n5cpp_ctx *ctx = priv;
+	struct n5cpp *c = ctx->c;
+	struct vb2_v4l2_buffer *src = v4l2_m2m_next_src_buf(ctx->fh.m2m_ctx);
+	struct vb2_v4l2_buffer *dst = v4l2_m2m_next_dst_buf(ctx->fh.m2m_ctx);
+	unsigned int n, i;
+	unsigned long flags;
+
+	n = n5cpp_build_msg(c, ctx, vb2_dma_contig_plane_dma_addr(&src->vb2_buf, 0),
+			    vb2_dma_contig_plane_dma_addr(&dst->vb2_buf, 0));
+	spin_lock_irqsave(&c->rxlock, flags);
+	c->cur = ctx;
+	spin_unlock_irqrestore(&c->rxlock, flags);
+	schedule_delayed_work(&c->timeout, msecs_to_jiffies(1000));
+	c->t_msg = ktime_get_ns();
+	for (i = 0; i < n; i++)
+		cpp_write(c, c->msg[i]);
+}
+
+static const struct v4l2_m2m_ops n5cpp_m2m_ops = {
+	.device_run = n5cpp_device_run,
+};
+
+static void n5cpp_fill_fmt(struct n5cpp_ctx *ctx, struct v4l2_format *f)
+{
+	struct v4l2_pix_format *p = &f->fmt.pix;
+	bool out = V4L2_TYPE_IS_OUTPUT(f->type);
+
+	p->width = ctx->width;
+	p->height = ctx->height;
+	p->pixelformat = ctx->fourcc;
+	p->field = V4L2_FIELD_NONE;
+	p->bytesperline = out ? ctx->in_stride : ctx->out_stride;
+	p->sizeimage = p->bytesperline * p->height * 3 / 2;
+	p->colorspace = ctx->colorspace;
+	p->xfer_func = ctx->xfer_func;
+	p->ycbcr_enc = ctx->ycbcr_enc;
+	p->quantization = ctx->quantization;
+}
+
+static u32 n5cpp_stride(u32 want, u32 width)
+{
+	return (want >= width && want <= 4096 && !(want & 1)) ? want : width;
+}
+
+static int n5cpp_g_fmt(struct file *file, void *priv, struct v4l2_format *f)
+{
+	n5cpp_fill_fmt(n5cpp_file2ctx(file), f);
+	return 0;
+}
+
+/* the picture that goes in decides size and layout; the picture that comes out may only choose its line length */
+static int n5cpp_try_fmt_out(struct file *file, void *priv, struct v4l2_format *f)
+{
+	struct v4l2_pix_format *p = &f->fmt.pix;
+
+	if (p->pixelformat != V4L2_PIX_FMT_NV12 && p->pixelformat != V4L2_PIX_FMT_NV21)
+		p->pixelformat = V4L2_PIX_FMT_NV12;
+	p->width = clamp_t(u32, round_down(p->width, 2), MIN_W, MAX_W);
+	p->height = clamp_t(u32, round_down(p->height, 4), MIN_H, MAX_H);
+	p->field = V4L2_FIELD_NONE;
+	p->bytesperline = n5cpp_stride(p->bytesperline, p->width);
+	p->sizeimage = p->bytesperline * p->height * 3 / 2;
+	if (p->colorspace == V4L2_COLORSPACE_DEFAULT)
+		p->colorspace = V4L2_COLORSPACE_JPEG;
+	return 0;
+}
+
+static int n5cpp_s_fmt_out(struct file *file, void *priv, struct v4l2_format *f)
+{
+	struct n5cpp_ctx *ctx = n5cpp_file2ctx(file);
+	struct v4l2_pix_format *p = &f->fmt.pix;
+
+	if (vb2_is_busy(v4l2_m2m_get_vq(ctx->fh.m2m_ctx, V4L2_BUF_TYPE_VIDEO_OUTPUT)) ||
+	    vb2_is_busy(v4l2_m2m_get_vq(ctx->fh.m2m_ctx, V4L2_BUF_TYPE_VIDEO_CAPTURE)))
+		return -EBUSY;
+	n5cpp_try_fmt_out(file, priv, f);
+	if (ctx->width != p->width)
+		ctx->out_stride = p->width;
+	ctx->width = p->width;
+	ctx->height = p->height;
+	ctx->fourcc = p->pixelformat;
+	ctx->in_stride = p->bytesperline;
+	ctx->colorspace = p->colorspace;
+	ctx->xfer_func = p->xfer_func;
+	ctx->ycbcr_enc = p->ycbcr_enc;
+	ctx->quantization = p->quantization;
+	return 0;
+}
+
+static int n5cpp_try_fmt_cap(struct file *file, void *priv, struct v4l2_format *f)
+{
+	struct n5cpp_ctx *ctx = n5cpp_file2ctx(file);
+	u32 stride = n5cpp_stride(f->fmt.pix.bytesperline, ctx->width);
+
+	n5cpp_fill_fmt(ctx, f);
+	f->fmt.pix.bytesperline = stride;
+	f->fmt.pix.sizeimage = stride * ctx->height * 3 / 2;
+	return 0;
+}
+
+static int n5cpp_s_fmt_cap(struct file *file, void *priv, struct v4l2_format *f)
+{
+	struct n5cpp_ctx *ctx = n5cpp_file2ctx(file);
+
+	if (vb2_is_busy(v4l2_m2m_get_vq(ctx->fh.m2m_ctx, V4L2_BUF_TYPE_VIDEO_CAPTURE)))
+		return -EBUSY;
+	n5cpp_try_fmt_cap(file, priv, f);
+	ctx->out_stride = f->fmt.pix.bytesperline;
+	return 0;
+}
+
+static int n5cpp_enum_fmt(struct file *file, void *priv, struct v4l2_fmtdesc *f)
+{
+	if (f->index > 1)
+		return -EINVAL;
+	f->pixelformat = f->index ? V4L2_PIX_FMT_NV21 : V4L2_PIX_FMT_NV12;
+	return 0;
+}
+
+static int n5cpp_enum_framesizes(struct file *file, void *priv, struct v4l2_frmsizeenum *s)
+{
+	if (s->index || (s->pixel_format != V4L2_PIX_FMT_NV12 && s->pixel_format != V4L2_PIX_FMT_NV21))
+		return -EINVAL;
+	s->type = V4L2_FRMSIZE_TYPE_STEPWISE;
+	s->stepwise.min_width = MIN_W;
+	s->stepwise.max_width = MAX_W;
+	s->stepwise.step_width = 2;
+	s->stepwise.min_height = MIN_H;
+	s->stepwise.max_height = MAX_H;
+	s->stepwise.step_height = 4;
+	return 0;
+}
+
+static int n5cpp_querycap(struct file *file, void *priv, struct v4l2_capability *cap)
+{
+	strscpy(cap->driver, "n5-cpp", sizeof(cap->driver));
+	strscpy(cap->card, "MSM8974 camera post processor", sizeof(cap->card));
+	return 0;
+}
+
+static const struct v4l2_ioctl_ops n5cpp_ioctl_ops = {
+	.vidioc_querycap = n5cpp_querycap,
+	.vidioc_enum_fmt_vid_cap = n5cpp_enum_fmt,
+	.vidioc_enum_fmt_vid_out = n5cpp_enum_fmt,
+	.vidioc_enum_framesizes = n5cpp_enum_framesizes,
+	.vidioc_g_fmt_vid_cap = n5cpp_g_fmt,
+	.vidioc_g_fmt_vid_out = n5cpp_g_fmt,
+	.vidioc_try_fmt_vid_cap = n5cpp_try_fmt_cap,
+	.vidioc_try_fmt_vid_out = n5cpp_try_fmt_out,
+	.vidioc_s_fmt_vid_cap = n5cpp_s_fmt_cap,
+	.vidioc_s_fmt_vid_out = n5cpp_s_fmt_out,
+	.vidioc_reqbufs = v4l2_m2m_ioctl_reqbufs,
+	.vidioc_querybuf = v4l2_m2m_ioctl_querybuf,
+	.vidioc_qbuf = v4l2_m2m_ioctl_qbuf,
+	.vidioc_dqbuf = v4l2_m2m_ioctl_dqbuf,
+	.vidioc_prepare_buf = v4l2_m2m_ioctl_prepare_buf,
+	.vidioc_create_bufs = v4l2_m2m_ioctl_create_bufs,
+	.vidioc_expbuf = v4l2_m2m_ioctl_expbuf,
+	.vidioc_streamon = v4l2_m2m_ioctl_streamon,
+	.vidioc_streamoff = v4l2_m2m_ioctl_streamoff,
+};
+
+static int n5cpp_queue_setup(struct vb2_queue *q, unsigned int *nbufs, unsigned int *nplanes, unsigned int sizes[],
+			     struct device *alloc_devs[])
+{
+	struct n5cpp_ctx *ctx = vb2_get_drv_priv(q);
+	u32 size = (V4L2_TYPE_IS_OUTPUT(q->type) ? ctx->in_stride : ctx->out_stride) * ctx->height * 3 / 2;
+
+	if (*nplanes)
+		return sizes[0] < size ? -EINVAL : 0;
+	*nplanes = 1;
+	sizes[0] = size;
+	return 0;
+}
+
+static int n5cpp_buf_prepare(struct vb2_buffer *vb)
+{
+	struct n5cpp_ctx *ctx = vb2_get_drv_priv(vb->vb2_queue);
+	struct vb2_v4l2_buffer *v = to_vb2_v4l2_buffer(vb);
+	bool out = V4L2_TYPE_IS_OUTPUT(vb->vb2_queue->type);
+	u32 size = (out ? ctx->in_stride : ctx->out_stride) * ctx->height * 3 / 2;
+
+	if (vb2_plane_size(vb, 0) < size)
+		return -EINVAL;
+	v->field = V4L2_FIELD_NONE;
+	if (!out)
+		vb2_set_plane_payload(vb, 0, size);
+	return 0;
+}
+
+static void n5cpp_buf_queue(struct vb2_buffer *vb)
+{
+	struct n5cpp_ctx *ctx = vb2_get_drv_priv(vb->vb2_queue);
+
+	v4l2_m2m_buf_queue(ctx->fh.m2m_ctx, to_vb2_v4l2_buffer(vb));
+}
+
+static void n5cpp_stop_streaming(struct vb2_queue *q)
+{
+	struct n5cpp_ctx *ctx = vb2_get_drv_priv(q);
+	struct vb2_v4l2_buffer *b;
+
+	for (;;) {
+		b = V4L2_TYPE_IS_OUTPUT(q->type) ? v4l2_m2m_src_buf_remove(ctx->fh.m2m_ctx) :
+						   v4l2_m2m_dst_buf_remove(ctx->fh.m2m_ctx);
+		if (!b)
+			break;
+		v4l2_m2m_buf_done(b, VB2_BUF_STATE_ERROR);
+	}
+}
+
+static const struct vb2_ops n5cpp_vb2_ops = {
+	.queue_setup = n5cpp_queue_setup,
+	.buf_prepare = n5cpp_buf_prepare,
+	.buf_queue = n5cpp_buf_queue,
+	.stop_streaming = n5cpp_stop_streaming,
+};
+
+static int n5cpp_queue_init(void *priv, struct vb2_queue *src, struct vb2_queue *dst)
+{
+	struct n5cpp_ctx *ctx = priv;
+	struct vb2_queue *q;
+	int ret, i;
+
+	for (i = 0; i < 2; i++) {
+		q = i ? dst : src;
+		q->type = i ? V4L2_BUF_TYPE_VIDEO_CAPTURE : V4L2_BUF_TYPE_VIDEO_OUTPUT;
+		q->io_modes = VB2_MMAP | VB2_DMABUF;
+		q->drv_priv = ctx;
+		q->buf_struct_size = sizeof(struct v4l2_m2m_buffer);
+		q->ops = &n5cpp_vb2_ops;
+		q->mem_ops = &vb2_dma_contig_memops;
+		q->timestamp_flags = V4L2_BUF_FLAG_TIMESTAMP_COPY;
+		q->lock = &ctx->c->vlock;
+		q->dev = ctx->c->dev;
+		ret = vb2_queue_init(q);
+		if (ret)
+			return ret;
+	}
+	return 0;
+}
+
+static int n5cpp_open(struct file *file)
+{
+	struct n5cpp *c = video_drvdata(file);
+	struct n5cpp_ctx *ctx;
+	int ret = 0;
+
+	ctx = kzalloc(sizeof(*ctx), GFP_KERNEL);
+	if (!ctx)
+		return -ENOMEM;
+	ctx->c = c;
+	ctx->width = 1280;
+	ctx->height = 960;
+	ctx->fourcc = V4L2_PIX_FMT_NV12;
+	ctx->in_stride = ctx->out_stride = 1280;
+	ctx->colorspace = V4L2_COLORSPACE_JPEG;
+
+	mutex_lock(&c->vlock);
+	if (!c->users) {
+		mutex_lock(&c->lock);
+		ret = n5cpp_power(c, true);
+		if (ret)
+			n5cpp_power(c, false);
+		mutex_unlock(&c->lock);
+	}
+	if (ret)
+		goto unlock;
+	v4l2_fh_init(&ctx->fh, &c->vdev);
+	ctx->fh.m2m_ctx = v4l2_m2m_ctx_init(c->m2m, ctx, n5cpp_queue_init);
+	if (IS_ERR(ctx->fh.m2m_ctx)) {
+		ret = PTR_ERR(ctx->fh.m2m_ctx);
+		v4l2_fh_exit(&ctx->fh);
+		if (!c->users) {
+			mutex_lock(&c->lock);
+			n5cpp_power(c, false);
+			mutex_unlock(&c->lock);
+		}
+		goto unlock;
+	}
+	v4l2_fh_add(&ctx->fh, file);
+	c->users++;
+unlock:
+	mutex_unlock(&c->vlock);
+	if (ret)
+		kfree(ctx);
+	return ret;
+}
+
+static int n5cpp_release(struct file *file)
+{
+	struct n5cpp *c = video_drvdata(file);
+	struct n5cpp_ctx *ctx = n5cpp_file2ctx(file);
+
+	mutex_lock(&c->vlock);
+	v4l2_m2m_ctx_release(ctx->fh.m2m_ctx);
+	v4l2_fh_del(&ctx->fh, file);
+	v4l2_fh_exit(&ctx->fh);
+	if (!--c->users) {
+		cancel_delayed_work_sync(&c->timeout);
+		mutex_lock(&c->lock);
+		n5cpp_power(c, false);
+		mutex_unlock(&c->lock);
+	}
+	mutex_unlock(&c->vlock);
+	kfree(ctx);
+	return 0;
+}
+
+static const struct v4l2_file_operations n5cpp_fops = {
+	.owner = THIS_MODULE,
+	.open = n5cpp_open,
+	.release = n5cpp_release,
+	.poll = v4l2_m2m_fop_poll,
+	.unlocked_ioctl = video_ioctl2,
+	.mmap = v4l2_m2m_fop_mmap,
+};
+
+static int n5cpp_video_register(struct n5cpp *c)
+{
+	struct video_device *vd = &c->vdev;
+	int ret;
+
+	mutex_init(&c->vlock);
+	INIT_DELAYED_WORK(&c->timeout, n5cpp_timeout);
+	memcpy(c->hdr, n5cpp_hdr_default, sizeof(c->hdr));
+	ret = v4l2_device_register(c->dev, &c->v4l2);
+	if (ret)
+		return ret;
+	c->m2m = v4l2_m2m_init(&n5cpp_m2m_ops);
+	if (IS_ERR(c->m2m)) {
+		ret = PTR_ERR(c->m2m);
+		goto unreg;
+	}
+	strscpy(vd->name, "n5-cpp", sizeof(vd->name));
+	vd->fops = &n5cpp_fops;
+	vd->ioctl_ops = &n5cpp_ioctl_ops;
+	vd->release = video_device_release_empty;
+	vd->lock = &c->vlock;
+	vd->v4l2_dev = &c->v4l2;
+	vd->vfl_dir = VFL_DIR_M2M;
+	vd->device_caps = V4L2_CAP_VIDEO_M2M | V4L2_CAP_STREAMING;
+	video_set_drvdata(vd, c);
+	ret = video_register_device(vd, VFL_TYPE_VIDEO, -1);
+	if (ret)
+		goto m2m;
+	dev_info(c->dev, "video device %s\n", video_device_node_name(vd));
+	return 0;
+m2m:
+	v4l2_m2m_release(c->m2m);
+unreg:
+	v4l2_device_unregister(&c->v4l2);
+	return ret;
+}
+
 static const struct file_operations power_fops = { .open = simple_open, .write = power_write };
 static const struct file_operations msg_fops = { .open = simple_open, .write = msg_write };
 static const struct file_operations buf_fops = { .read = buf_read, .write = buf_write, .llseek = default_llseek };
+
+static ssize_t hdr_read(struct file *f, char __user *u, size_t n, loff_t *o)
+{
+	struct n5cpp *c = f->private_data;
+
+	return simple_read_from_buffer(u, n, o, c->hdr, sizeof(c->hdr));
+}
+
+static ssize_t hdr_write(struct file *f, const char __user *u, size_t n, loff_t *o)
+{
+	struct n5cpp *c = f->private_data;
+
+	return simple_write_to_buffer(c->hdr, sizeof(c->hdr), o, u, n);
+}
+static const struct file_operations hdr_fops = { .open = simple_open, .read = hdr_read, .write = hdr_write, .llseek = default_llseek };
 
 static int n5cpp_probe(struct platform_device *pdev)
 {
@@ -358,9 +896,11 @@ static int n5cpp_probe(struct platform_device *pdev)
 
 	dma_set_mask_and_coherent(dev, DMA_BIT_MASK(32));
 	c->size = (size_t)buf_mb << 20;
-	c->in = dma_alloc_coherent(dev, c->size, &c->in_iova, GFP_KERNEL);
-	c->out = dma_alloc_coherent(dev, c->size, &c->out_iova, GFP_KERNEL);
-	if (!c->in || !c->out) {
+	if (c->size) {
+		c->in = dma_alloc_coherent(dev, c->size, &c->in_iova, GFP_KERNEL);
+		c->out = dma_alloc_coherent(dev, c->size, &c->out_iova, GFP_KERNEL);
+	}
+	if (c->size && (!c->in || !c->out)) {
 		dev_err(dev, "no memory for the image buffers\n");
 		ret = -ENOMEM;
 		goto free;
@@ -368,11 +908,17 @@ static int n5cpp_probe(struct platform_device *pdev)
 	dev_info(dev, "buffers of %zu bytes: in %pad out %pad\n", c->size, &c->in_iova, &c->out_iova);
 
 	pm_runtime_enable(dev);
+	ret = n5cpp_video_register(c);
+	if (ret) {
+		pm_runtime_disable(dev);
+		goto free;
+	}
 	c->dbg = debugfs_create_dir("n5cpp", NULL);
 	debugfs_create_file("power", 0200, c->dbg, c, &power_fops);
 	debugfs_create_file("msg", 0200, c->dbg, c, &msg_fops);
 	debugfs_create_file("rx", 0400, c->dbg, c, &rx_fops);
 	debugfs_create_file("info", 0400, c->dbg, c, &info_fops);
+	debugfs_create_file("hdr", 0600, c->dbg, c, &hdr_fops);
 	debugfs_create_file("in", 0600, c->dbg, c, &buf_fops);
 	debugfs_create_file("out", 0600, c->dbg, c, &buf_fops);
 	return 0;
@@ -389,12 +935,18 @@ static void n5cpp_remove(struct platform_device *pdev)
 	struct n5cpp *c = platform_get_drvdata(pdev);
 
 	debugfs_remove_recursive(c->dbg);
+	video_unregister_device(&c->vdev);
+	v4l2_m2m_release(c->m2m);
+	v4l2_device_unregister(&c->v4l2);
+	cancel_delayed_work_sync(&c->timeout);
 	mutex_lock(&c->lock);
 	n5cpp_power(c, false);
 	mutex_unlock(&c->lock);
 	pm_runtime_disable(c->dev);
-	dma_free_coherent(c->dev, c->size, c->in, c->in_iova);
-	dma_free_coherent(c->dev, c->size, c->out, c->out_iova);
+	if (c->size) {
+		dma_free_coherent(c->dev, c->size, c->in, c->in_iova);
+		dma_free_coherent(c->dev, c->size, c->out, c->out_iova);
+	}
 }
 static const struct of_device_id n5cpp_of[] = {
 	{ .compatible = "n5,msm8974-cpp" },
@@ -408,5 +960,5 @@ static struct platform_driver n5cpp_driver = {
 	.driver = { .name = "n5-cpp", .of_match_table = n5cpp_of },
 };
 module_platform_driver(n5cpp_driver);
-MODULE_DESCRIPTION("MSM8974 camera post processor, bring-up step 1");
+MODULE_DESCRIPTION("MSM8974 camera post processor");
 MODULE_LICENSE("GPL");
