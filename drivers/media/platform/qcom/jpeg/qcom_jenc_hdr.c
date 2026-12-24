@@ -187,7 +187,24 @@ static inline void patch_u16be(u8 *buf, u32 off, u16 v)
 	buf[off + 1]	=  v & 0xff;
 }
 
+static int n5_header_build(struct qcom_jenc_header *c, u32 fourcc, u32 pad);
+
 int qcom_jenc_header_init(struct qcom_jenc_header *c, u32 fourcc)
+{
+	u32 pad;
+	int rc;
+
+	rc = n5_header_build(c, fourcc, 0);
+	if (rc || !(c->size % 64))
+		return rc;
+	pad = 64 - c->size % 64;
+	if (pad < 4)
+		pad += 64;
+
+	return n5_header_build(c, fourcc, pad);
+}
+
+static int n5_header_build(struct qcom_jenc_header *c, u32 fourcc, u32 pad)
 {
 	int rc;
 	struct jpeg_header_buf hdr = {
@@ -203,6 +220,19 @@ int qcom_jenc_header_init(struct qcom_jenc_header *c, u32 fourcc)
 	rc = jb_put_mem(&hdr, &soi_app0, sizeof(soi_app0));
 	if (rc)
 		return rc;
+
+	if (pad) {
+		u8 com[68];
+
+		memset(com, ' ', sizeof(com));
+		com[0] = 0xff;
+		com[1] = 0xfe;
+		com[2] = 0;
+		com[3] = pad - 2;
+		rc = jb_put_mem(&hdr, com, pad);
+		if (rc)
+			return rc;
+	}
 
 	/* luma DQT is always present */
 	rc = jb_put_mem(&hdr, &dqt_luma_hdr, sizeof(dqt_luma_hdr));

@@ -3,6 +3,8 @@
  * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  */
 
+#include <linux/delay.h>
+#include <linux/of.h>
 #include <linux/math64.h>
 #include <linux/moduleparam.h>
 #include <linux/pm_opp.h>
@@ -406,13 +408,103 @@ static inline void jpeg_io_write(struct qcom_jenc_dev *jenc, u32 offset, u32 val
 	writel(value, jenc->jpeg_base + offset);
 }
 
-static uint n5_corebits = 0x8;
+static uint n5_corebits;
 module_param(n5_corebits, uint, 0644);
+
+static uint n5_cbcr_bit = 0x1000;	/* FE_CFG: Cb/Cr order; the stock value is for NV21 */
+module_param(n5_cbcr_bit, uint, 0644);
+static bool n5_recipe = true;
+module_param(n5_recipe, bool, 0644);
+
+static bool n5_is_8974(struct qcom_jenc_dev *jenc)
+{
+	return of_device_is_compatible(jenc->dev->of_node, "qcom,msm8974-jenc");
+}
+
+/* Stock values; W, H: picture size, S: line length of the input planes. NV12/NV21 only (H2V2). */
+static void n5_8974_setup(struct qcom_jenc_dev *jenc)
+{
+	struct jenc_context *ectx = jenc->actx;
+	struct v4l2_pix_format_mplane *f;
+	void __iomem *b = jenc->jpeg_base;
+	u32 w, h, st, mw, mh, fe;
+	int i;
+	static const u16 scale[] = { 0x27c, 0x280, 0x284, 0x28c, 0x290, 0x294 };
+
+	if (!ectx)
+		return;
+	f = &ectx->bufq[JENC_SRC_QUEUE].vf;
+	w = f->width;
+	h = f->height;
+	st = f->plane_fmt[0].bytesperline;
+	mw = DIV_ROUND_UP(w, 16);
+	mh = DIV_ROUND_UP(h, 16);
+
+	writel(0x010a005b, b + 0x00c);
+	fe = 0x0ac3b170;
+	if (f->pixelformat == V4L2_PIX_FMT_NV12M || f->pixelformat == V4L2_PIX_FMT_NV12)
+		fe ^= n5_cbcr_bit;
+	writel(fe, b + 0x024);
+	writel(0x5508, b + 0x028);
+	writel(((h - 1) << 16) | (st - 1), b + 0x060);
+	writel(st, b + 0x064);
+	writel(((h / 2 - 1) << 16) | (st - 1), b + 0x068);
+	writel(st, b + 0x06c);
+	writel(((h / 2 - 1) << 16) | (st - 1), b + 0x070);
+	writel(st, b + 0x08c);
+	writel(0x05011030, b + 0x0c0);
+	writel(0x24, b + 0x0c4);
+	writel(0x5555, b + 0x0c8);
+	writel((h << 16) | w, b + 0x0e8);
+	writel(w, b + 0x0f4);
+	writel(w, b + 0x118);
+	writel(h, b + 0x124);
+	writel(0, b + 0x130);
+	writel((readl(b + 0x13c) & 0xffff0000) | 0x83, b + 0x13c);
+	writel(((mh - 1) << 16) | (mw - 1), b + 0x140);
+	writel(mh - 1, b + 0x2e8);
+	for (i = 0; i < ARRAY_SIZE(scale); i++)
+		writel(0x00200000, b + scale[i]);
+	writel(0x3fffffff, b + 0x018);
+}
+
+static uint n5_donemask = 0x1;
+static uint n5_donewait;
+module_param(n5_donewait, uint, 0644);
+static uint n5_doneloops;	/* how many reads the last picture needed, for information */
+module_param(n5_doneloops, uint, 0444);
+module_param(n5_donemask, uint, 0644);
+static uint n5_rstwait;		/* last reset wait in us, for information */
+module_param(n5_rstwait, uint, 0444);
+
+static void n5_8974_reset(struct qcom_jenc_dev *jenc)
+{
+	void __iomem *b = jenc->jpeg_base;
+	int i;
+
+	writel(0, b + 0x010);
+	writel(0, b + 0x018);
+	writel(0xffffffff, b + 0x01c);
+	writel(0x200320d3, b + 0x008);
+	for (i = 0; i < 400; i++) {
+		if (readl(b + 0x020) & BIT(28))
+			break;
+		udelay(5);
+	}
+	n5_rstwait = i * 5;
+	writel(0x770, b + 0x010);
+	writel(0, b + 0x010);
+	writel(0xffffffff, b + 0x01c);
+	writel(0x1ff8e7f1, b + 0x018);
+}
 
 static void n5_before_start(struct qcom_jenc_dev *jenc)
 {
 	char buf[256], *c = buf, *tok;
 	u32 off, val;
+
+	if (n5_recipe && n5_is_8974(jenc))
+		n5_8974_setup(jenc);
 
 	if (n5_corebits)
 		writel(readl(jenc->jpeg_base + 0x00c) | n5_corebits, jenc->jpeg_base + 0x00c);
@@ -1326,7 +1418,12 @@ static irqreturn_t op_jpeg_irq_bot(int irq, void *data)
 	u32 irq_status;
 	u32 irq_mask;
 
-	irq_status = READ_ONCE(jenc->pending_irq_status);
+	bool n5_reset_done = false;
+
+	spin_lock_irqsave(&jenc->hw_lock, flags);
+	irq_status = jenc->pending_irq_status;
+	jenc->pending_irq_status = 0;
+	spin_unlock_irqrestore(&jenc->hw_lock, flags);
 
 	irq_mask = JPEG_V420_IRQ_STATUS_SESSION_DONE_MSK;
 	if (jpeg_bits_get(irq_mask, irq_status)) {
@@ -1340,17 +1437,37 @@ static irqreturn_t op_jpeg_irq_bot(int irq, void *data)
 		if (ctx && ctx->bufq[JENC_DST_QUEUE].buff_id >= 0) {
 			struct qcom_jenc_queue *dq = &ctx->bufq[JENC_DST_QUEUE];
 			struct qcom_jpeg_buff *frame = &dq->buff[dq->buff_id];
-			size_t out_size = jpeg_rd_bits(jenc, JPEG_V420_REG_ENC_OUT_SIZE,
-						       JPEG_V420_STATUS_OUT_SIZE_BYTES_MSK);
+			size_t out_size;
+
+			if (n5_recipe && n5_is_8974(jenc) && n5_donewait) {
+				u32 a = readl(jenc->jpeg_base + 0x180), b2;
+				int i;
+
+				for (i = 0; i < 50; i++) {
+					usleep_range(n5_donewait, n5_donewait + 50);
+					b2 = readl(jenc->jpeg_base + 0x180);
+					if (b2 == a)
+						break;
+					a = b2;
+				}
+				n5_doneloops = i;
+			}
+			out_size = jpeg_rd_bits(jenc, JPEG_V420_REG_ENC_OUT_SIZE,
+						JPEG_V420_STATUS_OUT_SIZE_BYTES_MSK);
 
 			dev_dbg(jenc->dev, "complete idx:%d addr=%pad size=%zu\n",
 				dq->buff_id, &frame->plns[0].dma, out_size);
 
+			if (n5_recipe && n5_is_8974(jenc)) {
+				n5_8974_reset(jenc);
+				n5_reset_done = true;
+			}
 			jenc->enc_hw_irq_cb(ctx, VB2_BUF_STATE_DONE,
 					    out_size + ctx->hdr_cache.size);
 		}
 
-		jpeg_stop(jenc);
+		if (!n5_reset_done)
+			jpeg_stop(jenc);
 	}
 
 	irq_mask = JPEG_V420_IRQ_STATUS_SESION_ERROR_MSK;
@@ -1402,7 +1519,9 @@ static irqreturn_t op_jpeg_irq_top(int irq, void *data)
 		return IRQ_HANDLED;
 	}
 
-	WRITE_ONCE(jenc->pending_irq_status, irq_status);
+	if (n5_recipe && n5_is_8974(jenc) && (irq_status & n5_donemask))
+		irq_status |= JPEG_V420_IRQ_STATUS_SESSION_DONE_MSK;
+	jenc->pending_irq_status |= irq_status;
 
 	spin_unlock_irqrestore(&jenc->hw_lock, flags);
 
