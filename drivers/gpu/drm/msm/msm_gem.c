@@ -52,27 +52,42 @@ static void put_iova_spaces(struct drm_gem_object *obj, struct drm_gpuvm *vm,
 
 static void msm_gem_close(struct drm_gem_object *obj, struct drm_file *file)
 {
+	struct msm_drm_private *priv = obj->dev->dev_private;
 	struct msm_context *ctx = file->driver_priv;
+	struct drm_gpuvm *vm;
 	struct drm_exec exec;
 
 	update_ctx_mem(file, -obj->size);
 	msm_gem_vma_put(obj);
 
 	/*
-	 * If VM isn't created yet, nothing to cleanup.  And in fact calling
-	 * put_iova_spaces() with vm=NULL would be bad, in that it will tear-
-	 * down the mappings of shared buffers in other contexts.
+	 * One VM shared by all contexts (GPUs without per-process page tables):
+	 * every handle to this object uses the same mapping and the same GPU
+	 * address.  Leave it while another handle exists; the last close removes
+	 * it, also when this context never touched the GPU.
 	 */
-	if (!ctx->vm)
-		return;
+	if (priv->gpu && priv->gpu->vm && !priv->gpu->funcs->create_private_vm) {
+		if (obj->handle_count > 1)
+			return;
+		vm = priv->gpu->vm;
+	} else {
+		/*
+		 * If VM isn't created yet, nothing to cleanup.  And in fact calling
+		 * put_iova_spaces() with vm=NULL would be bad, in that it will tear-
+		 * down the mappings of shared buffers in other contexts.
+		 */
+		if (!ctx->vm)
+			return;
 
-	/*
-	 * VM_BIND does not depend on implicit teardown of VMAs on handle
-	 * close, but instead on implicit teardown of the VM when the device
-	 * is closed (see msm_gem_vm_close())
-	 */
-	if (msm_context_is_vmbind(ctx))
-		return;
+		/*
+		 * VM_BIND does not depend on implicit teardown of VMAs on handle
+		 * close, but instead on implicit teardown of the VM when the device
+		 * is closed (see msm_gem_vm_close())
+		 */
+		if (msm_context_is_vmbind(ctx))
+			return;
+		vm = ctx->vm;
+	}
 
 	/*
 	 * TODO we might need to kick this to a queue to avoid blocking
@@ -81,8 +96,8 @@ static void msm_gem_close(struct drm_gem_object *obj, struct drm_file *file)
 	dma_resv_wait_timeout(obj->resv, DMA_RESV_USAGE_BOOKKEEP, false,
 			      MAX_SCHEDULE_TIMEOUT);
 
-	msm_gem_lock_vm_and_obj(&exec, obj, ctx->vm);
-	put_iova_spaces(obj, ctx->vm, true, "close");
+	msm_gem_lock_vm_and_obj(&exec, obj, vm);
+	put_iova_spaces(obj, vm, true, "close");
 	drm_exec_fini(&exec);     /* drop locks */
 }
 
@@ -198,7 +213,8 @@ static struct page **get_pages(struct drm_gem_object *obj)
 
 		struct msm_drm_private *priv = dev->dev_private;
 
-		p = priv->vram.size ? msm_vram_get_pages(obj) : drm_gem_get_pages(obj);
+		p = priv->vram.size || msm_obj->n5_contig ?
+			msm_vram_get_pages(obj) : drm_gem_get_pages(obj);
 
 		if (IS_ERR(p)) {
 			DRM_DEV_ERROR(dev->dev, "could not get pages: %ld\n",
@@ -1173,6 +1189,8 @@ int msm_gem_new_handle(struct drm_device *dev, struct drm_file *file,
 
 	if (name)
 		msm_gem_object_set_name(obj, "%s", name);
+	else	/* asked for by a program (the camera): see msm_phys.c */
+		to_msm_bo(obj)->n5_contig = msm_n5_contig && (flags & MSM_BO_SCANOUT);
 
 	ret = drm_gem_handle_create(file, obj, handle);
 

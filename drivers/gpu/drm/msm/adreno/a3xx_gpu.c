@@ -121,6 +121,19 @@ static int a3xx_hw_init(struct msm_gpu *gpu)
 
 	DBG("%s", gpu->name);
 
+	/*
+	 * The power domain may stay on across a runtime suspend (always-on
+	 * gdsc, or the IOMMU holding it).  The core then keeps its old state,
+	 * and programming over it ends in lockups: start from reset.  The busy
+	 * counter restarts from 0 with it, so the devfreq base must too.
+	 */
+	gpu_write(gpu, REG_A3XX_RBBM_SW_RESET_CMD, 1);
+	gpu_read(gpu, REG_A3XX_RBBM_SW_RESET_CMD);
+	gpu_write(gpu, REG_A3XX_RBBM_SW_RESET_CMD, 0);
+	mutex_lock(&gpu->devfreq.lock);
+	gpu->devfreq.busy_cycles = 0;
+	mutex_unlock(&gpu->devfreq.lock);
+
 	if (adreno_is_a305(adreno_gpu)) {
 		/* Set up 16 deep read/write request queues: */
 		gpu_write(gpu, REG_A3XX_VBIF_IN_RD_LIM_CONF0, 0x10101010);

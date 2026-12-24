@@ -236,12 +236,12 @@ static void qcom_iommu_tlb_inv_range_nosync(unsigned long iova, size_t size,
 	for (i = 0; i < fwspec->num_ids; i++) {
 		struct qcom_iommu_ctx *ctx = to_ctx(qcom_domain, fwspec->ids[i]);
 		size_t s = size;
+		/* every context starts at the start of the range */
+		unsigned long v = ((iova >> 12) << 12) | ctx->asid;
 
-		iova = (iova >> 12) << 12;
-		iova |= ctx->asid;
 		do {
-			iommu_writel(ctx, reg, iova);
-			iova += granule;
+			iommu_writel(ctx, reg, v);
+			v += granule;
 		} while (s -= granule);
 	}
 }
@@ -531,6 +531,10 @@ static int qcom_iommu_init_domain(struct iommu_domain *domain,
 		if (qcom_iommu->cfg && qcom_iommu->cfg->no_stall)
 			reg &= ~ARM_SMMU_SCTLR_CFCFG;
 
+		/* a fault must not stop the transactions that follow it */
+		if (qcom_iommu->cfg)
+			reg |= ARM_SMMU_SCTLR_HUPCF;
+
 		ctx->sctlr = reg;
 
 		qcom_iommu_program_ctx(qcom_iommu, ctx);
@@ -715,6 +719,36 @@ static void qcom_iommu_flush_iotlb_all(struct iommu_domain *domain)
 	pm_runtime_put_sync(qcom_domain->iommu->dev);
 }
 
+/*
+ * The msm8974 instances: forget the range after a map too, as the vendor
+ * kernel does for them (TLBINVAL_ON_MAP).
+ */
+static int qcom_iommu_iotlb_sync_map(struct iommu_domain *domain,
+				     unsigned long iova, size_t size)
+{
+	struct qcom_iommu_domain *qcom_domain = to_qcom_iommu_domain(domain);
+	struct io_pgtable *pgtable = container_of(qcom_domain->pgtbl_ops,
+						  struct io_pgtable, ops);
+	unsigned long flags;
+
+	if (!qcom_domain->pgtbl_ops || !qcom_domain->iommu->cfg)
+		return 0;
+
+	pm_runtime_get_sync(qcom_domain->iommu->dev);
+	spin_lock_irqsave(&qcom_domain->pgtbl_lock, flags);
+	if (size > SZ_2M) {
+		qcom_iommu_tlb_inv_context(pgtable->cookie);
+	} else {
+		qcom_iommu_tlb_inv_range_nosync(iova, ALIGN(size, SZ_4K), SZ_4K,
+						true, pgtable->cookie);
+		qcom_iommu_tlb_sync(pgtable->cookie);
+	}
+	spin_unlock_irqrestore(&qcom_domain->pgtbl_lock, flags);
+	pm_runtime_put_sync(qcom_domain->iommu->dev);
+
+	return 0;
+}
+
 static void qcom_iommu_iotlb_sync(struct iommu_domain *domain,
 				  struct iommu_iotlb_gather *gather)
 {
@@ -833,6 +867,7 @@ static const struct iommu_ops qcom_iommu_ops = {
 		.map_pages	= qcom_iommu_map,
 		.unmap_pages	= qcom_iommu_unmap,
 		.flush_iotlb_all = qcom_iommu_flush_iotlb_all,
+		.iotlb_sync_map	= qcom_iommu_iotlb_sync_map,
 		.iotlb_sync	= qcom_iommu_iotlb_sync,
 		.iova_to_phys	= qcom_iommu_iova_to_phys,
 		.free		= qcom_iommu_domain_free,

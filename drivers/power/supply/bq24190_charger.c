@@ -1743,7 +1743,9 @@ static int bq24190_configure_usb_otg(struct bq24190_dev_info *bdi, u8 ss_reg)
 	bool otg_enabled;
 	int ret;
 
-	otg_enabled = !!(ss_reg & BQ24190_REG_SS_VBUS_STAT_MASK);
+	/* n5: OTG (we feed VBUS) or power good; see the note in the commit */
+	otg_enabled = (ss_reg & BQ24190_REG_SS_VBUS_STAT_MASK) == BQ24190_REG_SS_VBUS_STAT_MASK ||
+		      ((ss_reg & BQ24190_REG_SS_VBUS_STAT_MASK) && (ss_reg & BQ24190_REG_SS_PG_STAT_MASK));
 	ret = extcon_set_state_sync(bdi->edev, EXTCON_USB, otg_enabled);
 	if (ret < 0)
 		dev_err(bdi->dev, "Can't set extcon state to %d: %d\n",

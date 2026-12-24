@@ -219,6 +219,7 @@ struct msm_gem_object {
 	struct list_head node;
 
 	struct drm_mm_node vram_node;	/* see msm_phys.c; lives as long as the pages */
+	bool n5_contig;			/* with an IOMMU: still wants contiguous pages */
 	struct page *vram_more;		/* or contiguous pages outside the reserved block */
 
 	struct page **pages;
@@ -422,7 +423,8 @@ static inline bool is_vunmapable(struct msm_gem_object *msm_obj)
 
 static inline bool is_unevictable(struct msm_gem_object *msm_obj)
 {
-	return is_unpurgeable(msm_obj) || msm_obj->vaddr;
+	/* contiguous pages are not shmem pages: nothing to swap them out to */
+	return is_unpurgeable(msm_obj) || msm_obj->vaddr || msm_obj->vram_more;
 }
 
 void msm_gem_purge(struct drm_gem_object *obj);
@@ -503,6 +505,7 @@ static inline void msm_gem_submit_put(struct msm_gem_submit *submit)
 
 void msm_submit_retire(struct msm_gem_submit *submit);
 
+extern bool msm_n5_contig;
 int msm_init_vram(struct drm_device *dev);
 void msm_deinit_vram(struct drm_device *dev);
 struct drm_gpuvm *msm_phys_vm_create(struct drm_device *dev, const char *name);

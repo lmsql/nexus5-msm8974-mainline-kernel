@@ -3,6 +3,7 @@
  * seen by the hardware at their physical address.
  */
 #include <linux/highmem.h>
+#include <linux/of.h>
 #include <asm/cacheflush.h>
 #include <linux/dma-mapping.h>
 #include <linux/dma-map-ops.h>
@@ -14,6 +15,10 @@
 static char *vram = "16m";
 MODULE_PARM_DESC(vram, "Configure VRAM size (for devices without IOMMU/GPUMMU)");
 module_param(vram, charp, 0);
+
+/* With the display behind an IOMMU: MSM_BO_SCANOUT buffers still get contiguous pages (for the camera circuit). */
+bool msm_n5_contig = true;
+module_param_named(contig, msm_n5_contig, bool, 0644);
 
 /* The block full: take contiguous pages from the CMA area instead of failing. */
 static bool vram_more = true;
@@ -73,6 +78,23 @@ struct drm_gpuvm *msm_phys_vm_create(struct drm_device *dev, const char *name)
 	return vm;
 }
 
+/* The MDP is a child of the device that owns the DRM device, and probes later: look at the device tree. */
+static bool msm_kms_dt_has_iommu(struct device *dev)
+{
+	struct device_node *np;
+
+	if (!dev->of_node)
+		return false;
+	if (of_property_present(dev->of_node, "iommus"))
+		return true;
+	for_each_available_child_of_node(dev->of_node, np)
+		if (of_property_present(np, "iommus")) {
+			of_node_put(np);
+			return true;
+		}
+	return false;
+}
+
 int msm_init_vram(struct drm_device *dev)
 {
 	struct msm_drm_private *priv = dev->dev_private;
@@ -81,6 +103,10 @@ int msm_init_vram(struct drm_device *dev)
 	if (!priv->kms_init || priv->is_a2xx || device_iommu_mapped(dev->dev) ||
 	    (dev->dev->parent && device_iommu_mapped(dev->dev->parent)))
 		return 0;
+	if (msm_kms_dt_has_iommu(dev->dev)) {
+		DRM_DEV_INFO(dev->dev, "display behind an IOMMU: no VRAM block\n");
+		return 0;
+	}
 
 	size = PAGE_ALIGN(memparse(vram, NULL));
 	if (!size)
@@ -122,10 +148,14 @@ struct page **msm_vram_get_pages(struct drm_gem_object *obj)
 
 	if (!p)
 		return ERR_PTR(-ENOMEM);
-	spin_lock(&priv->vram.lock);
-	ret = drm_mm_insert_node(&priv->vram.mm, &msm_obj->vram_node, npages);
-	spin_unlock(&priv->vram.lock);
-	if (ret && vram_more) {
+	if (priv->vram.size) {
+		spin_lock(&priv->vram.lock);
+		ret = drm_mm_insert_node(&priv->vram.mm, &msm_obj->vram_node, npages);
+		spin_unlock(&priv->vram.lock);
+	} else {
+		ret = -ENOSPC;	/* no block: the display has an IOMMU, only this buffer must be contiguous */
+	}
+	if (ret && (vram_more || !priv->vram.size)) {
 		ktime_t t0 = ktime_get();
 		long ms;
 

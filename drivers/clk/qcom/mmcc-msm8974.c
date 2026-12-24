@@ -2391,6 +2391,14 @@ static struct gdsc camss_vfe_gdsc = {
 	.pwrsts = PWRSTS_OFF_ON,
 };
 
+static struct gdsc oxilicx_gdsc = {
+	.gdscr = 0x4034,
+	.pd = {
+		.name = "oxilicx",
+	},
+	.pwrsts = PWRSTS_OFF_ON,
+};
+
 static struct gdsc oxili_gdsc = {
 	.gdscr = 0x4024,
 	.cxcs = (unsigned int []){ 0x4028 },
@@ -2398,15 +2406,8 @@ static struct gdsc oxili_gdsc = {
 	.pd = {
 		.name = "oxili",
 	},
-	.pwrsts = PWRSTS_OFF_ON,
-};
-
-static struct gdsc oxilicx_gdsc = {
-	.gdscr = 0x4034,
-	.pd = {
-		.name = "oxilicx",
-	},
-	.parent = &oxili_gdsc.pd,
+	/* CX first: the GX logic does not come out of reset properly otherwise */
+	.parent = &oxilicx_gdsc.pd,
 	.pwrsts = PWRSTS_OFF_ON,
 };
 
@@ -2761,6 +2762,17 @@ static int mmcc_msm8974_probe(struct platform_device *pdev)
 		return PTR_ERR(regmap);
 
 	if (desc == &mmcc_msm8974_desc) {
+		u32 cx = 0, gx = 0;
+
+		/* n5: GX off when the bootloader left it on without CX (CX is its parent here) */
+		regmap_read(regmap, 0x4034, &cx);
+		regmap_read(regmap, 0x4024, &gx);
+		if (!(cx & BIT(31)) && (gx & BIT(31))) {
+			regmap_update_bits(regmap, 0x4024, BIT(0), BIT(0));
+			regmap_read_poll_timeout(regmap, 0x4024, gx, !(gx & BIT(31)), 50, 5000);
+		}
+		dev_info(&pdev->dev, "oxili gdsc at probe: cx %08x gx %08x\n", cx, gx);
+
 		clk_pll_configure_sr_hpm_lp(&mmpll1, regmap, &mmpll1_config, true);
 		clk_pll_configure_sr_hpm_lp(&mmpll3, regmap, &mmpll3_config, false);
 	} else {
