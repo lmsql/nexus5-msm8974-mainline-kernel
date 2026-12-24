@@ -12,6 +12,7 @@
 #include <linux/delay.h>
 #include <linux/dma-mapping.h>
 #include <linux/firmware.h>
+#include <linux/interconnect.h>
 #include <linux/interrupt.h>
 #include <linux/io.h>
 #include <linux/module.h>
@@ -55,6 +56,12 @@
 static char *fw_name = "cpp_firmware_v1_2_0.fw";
 module_param(fw_name, charp, 0644);
 static unsigned int buf_mb;
+/*
+ * The multimedia bus idles at 19.2 MHz and the CPP is three times slower then. The interconnect vote decides its
+ * clock: 4000000 kbit/s gives 291.75 MHz, what the bus has while the camera runs.
+ */
+static unsigned int bus_kbps = 4000000;
+module_param(bus_kbps, uint, 0644);
 module_param(buf_mb, uint, 0644);
 
 #define RXLOG 1024
@@ -87,6 +94,7 @@ struct n5cpp {
 	struct device *dev;
 	void __iomem *base, *vbif, *hw;
 	struct clk_bulk_data *clks;
+	struct icc_path *icc;
 	int nclks, irq;
 	bool on;
 	u32 fw_version;
@@ -272,6 +280,7 @@ static int n5cpp_power(struct n5cpp *c, bool on)
 		ret = pm_runtime_resume_and_get(c->dev);
 		if (ret)
 			return ret;
+		icc_set_bw(c->icc, 0, bus_kbps);
 		ret = clk_bulk_prepare_enable(c->nclks, c->clks);
 		if (ret) {
 			pm_runtime_put_sync(c->dev);
@@ -290,6 +299,7 @@ static int n5cpp_power(struct n5cpp *c, bool on)
 	writel(0x0, c->base + MICRO_IRQGEN_MASK);
 	writel(0x0, c->base + MICRO_CLKEN_CTL);
 	clk_bulk_disable_unprepare(c->nclks, c->clks);
+	icc_set_bw(c->icc, 0, 0);
 	pm_runtime_put_sync(c->dev);
 	c->on = false;
 	return 0;
@@ -947,6 +957,12 @@ static int n5cpp_probe(struct platform_device *pdev)
 		return dev_err_probe(dev, c->nclks, "clocks\n");
 	clk_set_rate(devm_clk_get(dev, "core"), 266670000);
 	clk_set_rate(devm_clk_get(dev, "vfe"), 266670000);
+	c->icc = devm_of_icc_get(dev, "cpp-mem");
+	if (IS_ERR(c->icc)) {
+		if (PTR_ERR(c->icc) == -EPROBE_DEFER)
+			return -EPROBE_DEFER;
+		c->icc = NULL;	/* works without, only slower */
+	}
 	c->irq = platform_get_irq(pdev, 0);
 	if (c->irq < 0)
 		return c->irq;

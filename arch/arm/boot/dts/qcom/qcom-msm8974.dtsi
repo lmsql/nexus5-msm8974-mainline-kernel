@@ -2447,6 +2447,8 @@
 			clock-names = "top_ahb", "vfe", "iface", "core", "cpp_iface", "bus", "micro_iface";
 			power-domains = <&mmcc CAMSS_VFE_GDSC>;
 			iommus = <&vfe_iommu 2>;
+			interconnects = <&mmssnoc MNOC_MAS_VFE &bimc BIMC_SLV_EBI_CH0>;
+			interconnect-names = "cpp-mem";
 		};
 
 		jpeg_iommu: iommu@fda64000 {
