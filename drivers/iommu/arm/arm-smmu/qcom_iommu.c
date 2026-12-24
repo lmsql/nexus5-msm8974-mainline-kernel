@@ -1360,6 +1360,43 @@ static const struct qcom_iommu_cfg msm8974_vfe_cfg = {
 	.num_sids = ARRAY_SIZE(msm8974_vfe_sids),
 };
 
+/* values of the vendor kernel for MSM8974 v2 (msm8974-v2-iommu.dtsi, jpeg_iommu) */
+static const struct qcom_iommu_bfb_reg msm8974_jpeg_bfb[] = {
+	{ 0x04c, 0x0000ffff },
+	{ 0x050, 0x00000000 },
+	{ 0x514, 0x00000004 },
+	{ 0x540, 0x00000004 },
+	{ 0x56c, 0x00000000 },
+	{ 0x314, 0x00000000 },
+	{ 0x394, 0x00000010 },
+	{ 0x414, 0x00000050 },
+	{ 0x0ac, 0x00000000 },
+	{ 0x15c, 0x00002804 },
+	{ 0x20c, 0x00009614 },
+	{ 0x008, 0x00000000 },
+	{ 0x00c, 0x00000000 },
+	{ 0x010, 0x00000000 },
+	{ 0x014, 0x00000000 },
+};
+
+static const struct qcom_iommu_sid msm8974_jpeg_sids[] = {
+	{ .cbndx = 0, .sid = 0 },	/* JPEG_ENC0 */
+	{ .cbndx = 1, .sid = 1 },	/* JPEG_ENC1 */
+	{ .cbndx = 2, .sid = 2 },	/* JPEG_DEC */
+};
+
+static const struct qcom_iommu_cfg msm8974_jpeg_cfg = {
+	.halt = true,
+	.no_stall = true,
+	.fmt = ARM_V7S,
+	.no_afe = true,
+	.ctx_restore = true,
+	.bfb = msm8974_jpeg_bfb,
+	.num_bfb = ARRAY_SIZE(msm8974_jpeg_bfb),
+	.sids = msm8974_jpeg_sids,
+	.num_sids = ARRAY_SIZE(msm8974_jpeg_sids),
+};
+
 static const struct of_device_id qcom_iommu_of_match[] = {
 	{ .compatible = "qcom,msm-iommu-v1" },
 	{ .compatible = "qcom,msm-iommu-v2" },
@@ -1367,6 +1404,7 @@ static const struct of_device_id qcom_iommu_of_match[] = {
 	{ .compatible = "qcom,msm8974-mdp-iommu", .data = &msm8974_mdp_cfg },
 	{ .compatible = "qcom,msm8974-venus-iommu", .data = &msm8974_venus_cfg },
 	{ .compatible = "qcom,msm8974-vfe-iommu", .data = &msm8974_vfe_cfg },
+	{ .compatible = "qcom,msm8974-jpeg-iommu", .data = &msm8974_jpeg_cfg },
 	{ /* sentinel */ }
 };
 

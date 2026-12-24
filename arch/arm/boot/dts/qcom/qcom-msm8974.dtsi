@@ -2415,6 +2415,58 @@
 			};
 		};
 
+		jpeg_enc: jpeg-encoder@fda1c000 {
+			compatible = "qcom,msm8974-jenc";
+			reg = <0xfda1c000 0x400>,
+			      <0xfda60000 0xc30>;
+			reg-names = "jpeg", "vbif";
+			interrupts = <GIC_SPI 59 IRQ_TYPE_EDGE_RISING>;
+			clocks = <&mmcc CAMSS_JPEG_JPEG0_CLK>,
+				 <&mmcc CAMSS_JPEG_JPEG_AHB_CLK>,
+				 <&mmcc CAMSS_JPEG_JPEG_AXI_CLK>,
+				 <&mmcc CAMSS_TOP_AHB_CLK>;
+			clock-names = "jpeg", "iface", "bus", "top_ahb";
+			power-domains = <&mmcc CAMSS_JPEG_GDSC>;
+			iommus = <&jpeg_iommu 0>;
+		};
+
+		jpeg_iommu: iommu@fda64000 {
+			compatible = "qcom,msm8974-jpeg-iommu";
+			post-init-providers = <&mmcc>;
+			reg = <0xfda64000 0x2600>;
+			#address-cells = <1>;
+			#size-cells = <1>;
+			#iommu-cells = <1>;
+			ranges = <0 0xfda6c000 0x3000>;
+
+			clocks = <&mmcc CAMSS_JPEG_JPEG_AHB_CLK>,
+				 <&mmcc CAMSS_JPEG_JPEG_AXI_CLK>,
+				 <&mmcc CAMSS_TOP_AHB_CLK>;
+			clock-names = "iface", "bus", "tbu";
+			power-domains = <&mmcc CAMSS_JPEG_GDSC>;
+
+			/* JPEG_ENC0 */
+			iommu-ctx@0 {
+				compatible = "qcom,msm-iommu-v1-ns";
+				reg = <0x0 0x1000>;
+				interrupts = <GIC_SPI 70 IRQ_TYPE_LEVEL_HIGH>;
+			};
+
+			/* JPEG_ENC1 */
+			iommu-ctx@1000 {
+				compatible = "qcom,msm-iommu-v1-ns";
+				reg = <0x1000 0x1000>;
+				interrupts = <GIC_SPI 70 IRQ_TYPE_LEVEL_HIGH>;
+			};
+
+			/* JPEG_DEC */
+			iommu-ctx@2000 {
+				compatible = "qcom,msm-iommu-v1-ns";
+				reg = <0x2000 0x1000>;
+				interrupts = <GIC_SPI 70 IRQ_TYPE_LEVEL_HIGH>;
+			};
+		};
+
 		vfe_iommu: iommu@fda44000 {
 			compatible = "qcom,msm8974-vfe-iommu";
 			post-init-providers = <&mmcc>;
