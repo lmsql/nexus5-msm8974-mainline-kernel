@@ -81,7 +81,9 @@ struct n5cpp;
 struct n5cpp_ctx {
 	struct v4l2_fh fh;
 	struct n5cpp *c;
-	u32 width, height, fourcc, in_stride, out_stride;
+	u32 width, height, fourcc, in_stride, out_stride;	/* width, height: the part that is processed */
+	u32 in_w, in_h, left, top;	/* the picture that comes in, and where the processed part starts in it */
+	u32 out_rows;			/* lines of the outgoing buffer before its CbCr plane (>= height) */
 	u32 colorspace, xfer_func, ycbcr_enc, quantization;
 	struct v4l2_ctrl_handler ctrls;
 	u32 denoise, sharpen;	/* percent of the recorded stock setting */
@@ -439,7 +441,7 @@ static unsigned int n5cpp_plane(u32 *m, unsigned int units, unsigned int bpu, un
 
 static unsigned int n5cpp_build_msg(struct n5cpp *c, struct n5cpp_ctx *ctx, u32 in, u32 out)
 {
-	u32 *w = c->msg, *m = w + 1;
+	u32 *w = c->msg, *m = w + 1, in_c;
 	unsigned int ny, nc, n;
 
 	w[0] = CMD_PROCESS_FRAME;
@@ -471,10 +473,11 @@ static unsigned int n5cpp_build_msg(struct n5cpp *c, struct n5cpp_ctx *ctx, u32 
 			m[n] = (u32)(hi & 0xffff) << 16 | (lo & 0xfff);
 		}
 	}
+	in_c = in + ctx->in_stride * (ctx->in_h + ctx->top / 2) + ctx->left;
+	in += ctx->in_stride * ctx->top + ctx->left;
 	ny = n5cpp_plane(m + HDR_WORDS, ctx->width, 1, ctx->height, in, ctx->in_stride, out, ctx->out_stride, 26, 4);
 	nc = n5cpp_plane(m + HDR_WORDS + ny * STRIPE_WORDS, ctx->width / 2, 2, ctx->height / 2,
-			 in + ctx->in_stride * ctx->height, ctx->in_stride,
-			 out + ctx->out_stride * ctx->height, ctx->out_stride, 22, 0);
+			 in_c, ctx->in_stride, out + ctx->out_stride * ctx->out_rows, ctx->out_stride, 22, 0);
 	n = HDR_WORDS + (ny + nc) * STRIPE_WORDS;
 	m[n++] = MSG_ID_TRAILER;
 	m[0] = MSG_ID_CMD;
@@ -484,6 +487,11 @@ static unsigned int n5cpp_build_msg(struct n5cpp *c, struct n5cpp_ctx *ctx, u32 
 	m[4] = 0;
 	m[12] = ny | nc << 10;
 	return n + 1;
+}
+
+static u32 n5cpp_size(struct n5cpp_ctx *ctx, bool in)
+{
+	return in ? ctx->in_stride * ctx->in_h * 3 / 2 : ctx->out_stride * (ctx->out_rows + ctx->height / 2);
 }
 
 static inline struct n5cpp_ctx *n5cpp_file2ctx(struct file *file)
@@ -498,7 +506,7 @@ static void n5cpp_job_done(struct n5cpp *c, struct n5cpp_ctx *ctx, enum vb2_buff
 
 	if (src && dst) {
 		v4l2_m2m_buf_copy_metadata(src, dst);
-		vb2_set_plane_payload(&dst->vb2_buf, 0, ctx->out_stride * ctx->height * 3 / 2);
+		vb2_set_plane_payload(&dst->vb2_buf, 0, n5cpp_size(ctx, false));
 	}
 	if (src)
 		v4l2_m2m_buf_done(src, state);
@@ -559,12 +567,12 @@ static void n5cpp_fill_fmt(struct n5cpp_ctx *ctx, struct v4l2_format *f)
 	struct v4l2_pix_format *p = &f->fmt.pix;
 	bool out = V4L2_TYPE_IS_OUTPUT(f->type);
 
-	p->width = ctx->width;
-	p->height = ctx->height;
+	p->width = out ? ctx->in_w : ctx->width;
+	p->height = out ? ctx->in_h : ctx->out_rows;
 	p->pixelformat = ctx->fourcc;
 	p->field = V4L2_FIELD_NONE;
 	p->bytesperline = out ? ctx->in_stride : ctx->out_stride;
-	p->sizeimage = p->bytesperline * p->height * 3 / 2;
+	p->sizeimage = n5cpp_size(ctx, out);
 	p->colorspace = ctx->colorspace;
 	p->xfer_func = ctx->xfer_func;
 	p->ycbcr_enc = ctx->ycbcr_enc;
@@ -610,8 +618,9 @@ static int n5cpp_s_fmt_out(struct file *file, void *priv, struct v4l2_format *f)
 	n5cpp_try_fmt_out(file, priv, f);
 	if (ctx->width != p->width)
 		ctx->out_stride = p->width;
-	ctx->width = p->width;
-	ctx->height = p->height;
+	ctx->width = ctx->in_w = p->width;
+	ctx->height = ctx->in_h = ctx->out_rows = p->height;
+	ctx->left = ctx->top = 0;
 	ctx->fourcc = p->pixelformat;
 	ctx->in_stride = p->bytesperline;
 	ctx->colorspace = p->colorspace;
@@ -624,11 +633,15 @@ static int n5cpp_s_fmt_out(struct file *file, void *priv, struct v4l2_format *f)
 static int n5cpp_try_fmt_cap(struct file *file, void *priv, struct v4l2_format *f)
 {
 	struct n5cpp_ctx *ctx = n5cpp_file2ctx(file);
-	u32 stride = n5cpp_stride(f->fmt.pix.bytesperline, ctx->width);
+	u32 stride = n5cpp_stride(f->fmt.pix.bytesperline, ctx->width), rows = f->fmt.pix.height;
 
+	/* a buffer may have spare lines between the two planes (a height rounded up to 16 or 32) */
+	if (rows < ctx->height || rows > ctx->height + 64)
+		rows = ctx->height;
 	n5cpp_fill_fmt(ctx, f);
 	f->fmt.pix.bytesperline = stride;
-	f->fmt.pix.sizeimage = stride * ctx->height * 3 / 2;
+	f->fmt.pix.height = rows;
+	f->fmt.pix.sizeimage = stride * (rows + ctx->height / 2);
 	return 0;
 }
 
@@ -640,6 +653,49 @@ static int n5cpp_s_fmt_cap(struct file *file, void *priv, struct v4l2_format *f)
 		return -EBUSY;
 	n5cpp_try_fmt_cap(file, priv, f);
 	ctx->out_stride = f->fmt.pix.bytesperline;
+	ctx->out_rows = f->fmt.pix.height;
+	return 0;
+}
+
+/* crop on the incoming picture: the part that is processed; the outgoing picture has its size */
+static int n5cpp_g_selection(struct file *file, void *priv, struct v4l2_selection *s)
+{
+	struct n5cpp_ctx *ctx = n5cpp_file2ctx(file);
+
+	if (s->type != V4L2_BUF_TYPE_VIDEO_OUTPUT)
+		return -EINVAL;
+	switch (s->target) {
+	case V4L2_SEL_TGT_CROP:
+		s->r = (struct v4l2_rect){ ctx->left, ctx->top, ctx->width, ctx->height };
+		return 0;
+	case V4L2_SEL_TGT_CROP_DEFAULT:
+	case V4L2_SEL_TGT_CROP_BOUNDS:
+		s->r = (struct v4l2_rect){ 0, 0, ctx->in_w, ctx->in_h };
+		return 0;
+	}
+	return -EINVAL;
+}
+
+static int n5cpp_s_selection(struct file *file, void *priv, struct v4l2_selection *s)
+{
+	struct n5cpp_ctx *ctx = n5cpp_file2ctx(file);
+	u32 w, h, l, t;
+
+	if (s->type != V4L2_BUF_TYPE_VIDEO_OUTPUT || s->target != V4L2_SEL_TGT_CROP)
+		return -EINVAL;
+	if (vb2_is_busy(v4l2_m2m_get_vq(ctx->fh.m2m_ctx, V4L2_BUF_TYPE_VIDEO_CAPTURE)))
+		return -EBUSY;
+	w = clamp_t(u32, round_down(s->r.width, 2), MIN_W, ctx->in_w);
+	h = clamp_t(u32, round_down(s->r.height, 4), MIN_H, ctx->in_h);
+	l = min_t(u32, round_down(max(s->r.left, 0), 2), ctx->in_w - w);
+	t = min_t(u32, round_down(max(s->r.top, 0), 2), ctx->in_h - h);
+	if (w != ctx->width)
+		ctx->out_stride = w;
+	ctx->left = l;
+	ctx->top = t;
+	ctx->width = w;
+	ctx->height = ctx->out_rows = h;
+	s->r = (struct v4l2_rect){ l, t, w, h };
 	return 0;
 }
 
@@ -704,6 +760,8 @@ static const struct v4l2_ioctl_ops n5cpp_ioctl_ops = {
 	.vidioc_try_fmt_vid_out = n5cpp_try_fmt_out,
 	.vidioc_s_fmt_vid_cap = n5cpp_s_fmt_cap,
 	.vidioc_s_fmt_vid_out = n5cpp_s_fmt_out,
+	.vidioc_g_selection = n5cpp_g_selection,
+	.vidioc_s_selection = n5cpp_s_selection,
 	.vidioc_reqbufs = v4l2_m2m_ioctl_reqbufs,
 	.vidioc_querybuf = v4l2_m2m_ioctl_querybuf,
 	.vidioc_qbuf = v4l2_m2m_ioctl_qbuf,
@@ -719,7 +777,7 @@ static int n5cpp_queue_setup(struct vb2_queue *q, unsigned int *nbufs, unsigned 
 			     struct device *alloc_devs[])
 {
 	struct n5cpp_ctx *ctx = vb2_get_drv_priv(q);
-	u32 size = (V4L2_TYPE_IS_OUTPUT(q->type) ? ctx->in_stride : ctx->out_stride) * ctx->height * 3 / 2;
+	u32 size = n5cpp_size(ctx, V4L2_TYPE_IS_OUTPUT(q->type));
 
 	if (*nplanes)
 		return sizes[0] < size ? -EINVAL : 0;
@@ -733,7 +791,7 @@ static int n5cpp_buf_prepare(struct vb2_buffer *vb)
 	struct n5cpp_ctx *ctx = vb2_get_drv_priv(vb->vb2_queue);
 	struct vb2_v4l2_buffer *v = to_vb2_v4l2_buffer(vb);
 	bool out = V4L2_TYPE_IS_OUTPUT(vb->vb2_queue->type);
-	u32 size = (out ? ctx->in_stride : ctx->out_stride) * ctx->height * 3 / 2;
+	u32 size = n5cpp_size(ctx, out);
 
 	if (vb2_plane_size(vb, 0) < size)
 		return -EINVAL;
@@ -805,8 +863,8 @@ static int n5cpp_open(struct file *file)
 	if (!ctx)
 		return -ENOMEM;
 	ctx->c = c;
-	ctx->width = 1280;
-	ctx->height = 960;
+	ctx->width = ctx->in_w = 1280;
+	ctx->height = ctx->in_h = ctx->out_rows = 960;
 	ctx->fourcc = V4L2_PIX_FMT_NV12;
 	ctx->in_stride = ctx->out_stride = 1280;
 	ctx->colorspace = V4L2_COLORSPACE_JPEG;
