@@ -115,6 +115,22 @@
 	};
 };
 
+/ {
+	/*
+	 * The charger's default termination current (256 mA) ends the charge
+	 * early; the cell then falls under the recharge threshold within
+	 * seconds and the charger toggles between done and charging, with an
+	 * interrupt each time. 128 mA is the lowest the chip offers.
+	 */
+	n5_battery: battery {
+		compatible = "simple-battery";
+		precharge-current-microamp = <256000>;
+		charge-term-current-microamp = <128000>;
+		/* stock value (ti,vbat-max-mv = <4352>); the cell is a 4.35 V type */
+		constant-charge-voltage-max-microvolt = <4352000>;
+	};
+};
+
 &blsp1_i2c1 {
 	status = "okay";
 	clock-frequency = <100000>;
@@ -128,6 +144,7 @@
 		pinctrl-0 = <&charger_int_pin>;
 
 		omit-battery-class;
+		monitored-battery = <&n5_battery>;
 
 		usb_otg_vbus: usb-otg-vbus { };
 	};
