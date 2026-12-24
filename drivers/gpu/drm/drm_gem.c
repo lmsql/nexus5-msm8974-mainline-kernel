@@ -692,7 +692,7 @@ struct page **drm_gem_get_pages(struct drm_gem_object *obj)
 	i = 0;
 	while (i < npages) {
 		unsigned long nr;
-		folio = shmem_read_folio_gfp(mapping, i,
+		folio = shmem_read_folio_pin(mapping, i,
 				mapping_gfp_mask(mapping));
 		if (IS_ERR(folio))
 			goto fail;

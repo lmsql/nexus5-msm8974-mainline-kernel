@@ -85,6 +85,8 @@ static struct vfsmount *shm_mnt __ro_after_init;
 #include <linux/rcupdate_wait.h>
 
 #include <linux/uaccess.h>
+#include <linux/moduleparam.h>
+#include <linux/migrate.h>
 
 #include "internal.h"
 #ifdef CONFIG_MEMFD_ASHMEM_SHIM
@@ -6078,6 +6080,63 @@ struct folio *shmem_read_folio_gfp(struct address_space *mapping,
 #endif
 }
 EXPORT_SYMBOL_GPL(shmem_read_folio_gfp);
+
+/*
+ * A folio for a caller that keeps it pinned for long (a graphics driver).
+ * Compaction may have moved the folio into a CMA area while nobody held it;
+ * pinned there it blocks every contiguous allocation that crosses it, so it
+ * is moved out first.
+ */
+static atomic_long_t shmem_pin_moved, shmem_pin_stuck;
+struct folio *shmem_read_folio_pin(struct address_space *mapping,
+		pgoff_t index, gfp_t gfp)
+{
+	struct folio *folio = shmem_read_folio_gfp(mapping, index, gfp);
+#ifdef CONFIG_CMA
+	int tries;
+
+	if (gfp & __GFP_MOVABLE)
+		return folio;
+	for (tries = 0; tries < 3 && !IS_ERR(folio) &&
+	     is_migrate_cma_folio(folio, folio_pfn(folio)); tries++) {
+		struct migration_target_control mtc = {
+			.nid = folio_nid(folio),
+			.gfp_mask = gfp | __GFP_NOWARN,
+			.reason = MR_LONGTERM_PIN,
+		};
+		LIST_HEAD(list);
+
+		if (tries)
+			lru_add_drain_all();
+		if (folio_isolate_lru(folio)) {
+			list_add(&folio->lru, &list);
+			node_stat_mod_folio(folio,
+					    NR_ISOLATED_ANON + folio_is_file_lru(folio),
+					    folio_nr_pages(folio));
+		}
+		folio_put(folio);
+		if (!list_empty(&list) &&
+		    migrate_pages(&list, alloc_migration_target, NULL,
+				  (unsigned long)&mtc, MIGRATE_SYNC,
+				  MR_LONGTERM_PIN, NULL))
+			putback_movable_pages(&list);
+		folio = shmem_read_folio_gfp(mapping, index, gfp);
+		if (!IS_ERR(folio))
+			atomic_long_inc(is_migrate_cma_folio(folio, folio_pfn(folio)) ?
+					&shmem_pin_stuck : &shmem_pin_moved);
+	}
+#endif
+	return folio;
+}
+EXPORT_SYMBOL_GPL(shmem_read_folio_pin);
+
+static int shmem_pin_stat_get(char *buf, const struct kernel_param *kp)
+{
+	return sysfs_emit(buf, "moved out of CMA %ld, still there after a try %ld\n",
+			  atomic_long_read(&shmem_pin_moved), atomic_long_read(&shmem_pin_stuck));
+}
+static const struct kernel_param_ops shmem_pin_stat_ops = { .get = shmem_pin_stat_get };
+module_param_cb(pin_stat, &shmem_pin_stat_ops, NULL, 0444);
 
 struct page *shmem_read_mapping_page_gfp(struct address_space *mapping,
 					 pgoff_t index, gfp_t gfp)
