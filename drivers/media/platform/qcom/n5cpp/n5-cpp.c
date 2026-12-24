@@ -1030,6 +1030,8 @@ static int n5cpp_probe(struct platform_device *pdev)
 	enable_irq(c->irq);
 
 	dma_set_mask_and_coherent(dev, DMA_BIT_MASK(32));
+	/* a foreign buffer must land in one piece of address space: the mapping splits at this size */
+	dma_set_max_seg_size(dev, UINT_MAX);
 	c->size = (size_t)buf_mb << 20;
 	if (c->size) {
 		c->in = dma_alloc_coherent(dev, c->size, &c->in_iova, GFP_KERNEL);
