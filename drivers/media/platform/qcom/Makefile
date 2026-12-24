@@ -3,3 +3,4 @@ obj-y += camss/
 obj-y += iris/
 obj-y += jpeg/
 obj-y += venus/
+obj-y += n5cpp/

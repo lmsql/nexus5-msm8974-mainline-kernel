@@ -2430,6 +2430,24 @@
 			iommus = <&jpeg_iommu 0>;
 		};
 
+		cpp: cpp@fda04000 {
+			compatible = "n5,msm8974-cpp";
+			reg = <0xfda04000 0x100>,
+			      <0xfda40000 0x200>,
+			      <0xfda18000 0x100>;
+			reg-names = "cpp", "vbif", "hw";
+			interrupts = <GIC_SPI 49 IRQ_TYPE_EDGE_RISING>;
+			clocks = <&mmcc CAMSS_TOP_AHB_CLK>,
+				 <&mmcc CAMSS_VFE_VFE0_CLK>,
+				 <&mmcc CAMSS_VFE_VFE_AHB_CLK>,
+				 <&mmcc CAMSS_VFE_CPP_CLK>,
+				 <&mmcc CAMSS_VFE_CPP_AHB_CLK>,
+				 <&mmcc CAMSS_VFE_VFE_AXI_CLK>,
+				 <&mmcc CAMSS_MICRO_AHB_CLK>;
+			clock-names = "top_ahb", "vfe", "iface", "core", "cpp_iface", "bus", "micro_iface";
+			power-domains = <&mmcc CAMSS_VFE_GDSC>;
+		};
+
 		jpeg_iommu: iommu@fda64000 {
 			compatible = "qcom,msm8974-jpeg-iommu";
 			post-init-providers = <&mmcc>;
