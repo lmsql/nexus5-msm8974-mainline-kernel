@@ -2220,6 +2220,7 @@
 					  "ispif",
 					  "vfe0",
 					  "vfe1";
+			iommus = <&vfe_iommu 0>, <&vfe_iommu 1>;
 			power-domains = <&mmcc CAMSS_VFE_GDSC>;
 			clocks = <&mmcc CAMSS_TOP_AHB_CLK>,
 				 <&mmcc CAMSS_ISPIF_AHB_CLK>,
@@ -2411,6 +2412,36 @@
 				compatible = "qcom,msm-iommu-v1-sec";
 				reg = <0x2000 0x1000>;
 				interrupts = <GIC_SPI 42 IRQ_TYPE_LEVEL_HIGH>;
+			};
+		};
+
+		vfe_iommu: iommu@fda44000 {
+			compatible = "qcom,msm8974-vfe-iommu";
+			post-init-providers = <&mmcc>;
+			reg = <0xfda44000 0x2600>;
+			#address-cells = <1>;
+			#size-cells = <1>;
+			#iommu-cells = <1>;
+			ranges = <0 0xfda4c000 0x2000>;
+
+			clocks = <&mmcc CAMSS_VFE_VFE_AHB_CLK>,
+				 <&mmcc CAMSS_VFE_VFE_AXI_CLK>,
+				 <&mmcc CAMSS_TOP_AHB_CLK>;
+			clock-names = "iface", "bus", "tbu";
+			power-domains = <&mmcc CAMSS_VFE_GDSC>;
+
+			/* VFE0 */
+			iommu-ctx@0 {
+				compatible = "qcom,msm-iommu-v1-ns";
+				reg = <0x0 0x1000>;
+				interrupts = <GIC_SPI 65 IRQ_TYPE_LEVEL_HIGH>;
+			};
+
+			/* VFE1 */
+			iommu-ctx@1000 {
+				compatible = "qcom,msm-iommu-v1-ns";
+				reg = <0x1000 0x1000>;
+				interrupts = <GIC_SPI 65 IRQ_TYPE_LEVEL_HIGH>;
 			};
 		};
 

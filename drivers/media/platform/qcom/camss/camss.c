@@ -26,6 +26,7 @@
 #include <media/v4l2-device.h>
 #include <media/v4l2-mc.h>
 #include <media/v4l2-fwnode.h>
+#include <media/videobuf2-dma-contig.h>
 
 #include "camss.h"
 
@@ -5632,6 +5633,9 @@ static int camss_probe(struct platform_device *pdev)
 	media_device_init(&camss->media_dev);
 
 	camss->v4l2_dev.mdev = &camss->media_dev;
+	/* behind the IOMMU a buffer of scattered pages becomes one range, if the segments may be joined */
+	vb2_dma_contig_set_max_seg_size(camss->dev, DMA_BIT_MASK(32));
+
 	ret = v4l2_device_register(camss->dev, &camss->v4l2_dev);
 	if (ret < 0) {
 		dev_err(dev, "Failed to register V4L2 device: %d\n", ret);
