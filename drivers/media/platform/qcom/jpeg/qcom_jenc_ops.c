@@ -4,6 +4,7 @@
  */
 
 #include <linux/math64.h>
+#include <linux/moduleparam.h>
 #include <linux/pm_opp.h>
 #include <linux/pm_runtime.h>
 #include <linux/scatterlist.h>
@@ -375,9 +376,61 @@ static inline u32 jpeg_io_read(struct qcom_jenc_dev *jenc, u32 offset)
 	return readl(jenc->jpeg_base + offset);
 }
 
+static bool n5_trace;
+module_param(n5_trace, bool, 0644);
+static bool n5_dump;
+module_param(n5_dump, bool, 0644);
+static char n5_poke[256];
+module_param_string(n5_poke, n5_poke, sizeof(n5_poke), 0644);
+
+static uint n5_rstmask = 0xffffffff;
+module_param(n5_rstmask, uint, 0644);
+
 static inline void jpeg_io_write(struct qcom_jenc_dev *jenc, u32 offset, u32 value)
 {
+	if (offset == 0x008) {	/* RESET_CMD */
+		static u32 last;
+
+		if (value & 0x20000000) {	/* full reset: register reads 0 afterwards */
+			last = 0;
+		} else {
+			value &= ~last;
+			value &= n5_rstmask;
+			if (!value)
+				return;
+			last = value;
+		}
+	}
+	if (n5_trace)
+		pr_info("jenc w %03x %08x\n", offset, value);
 	writel(value, jenc->jpeg_base + offset);
+}
+
+static uint n5_corebits = 0x8;
+module_param(n5_corebits, uint, 0644);
+
+static void n5_before_start(struct qcom_jenc_dev *jenc)
+{
+	char buf[256], *c = buf, *tok;
+	u32 off, val;
+
+	if (n5_corebits)
+		writel(readl(jenc->jpeg_base + 0x00c) | n5_corebits, jenc->jpeg_base + 0x00c);
+
+	strscpy(buf, n5_poke, sizeof(buf));
+	while ((tok = strsep(&c, ",")) != NULL) {
+		if (sscanf(tok, "%x=%x", &off, &val) == 2 && off < 0x400) {
+			pr_info("jenc poke %03x %08x\n", off, val);
+			writel(val, jenc->jpeg_base + (off & ~3u));
+		}
+	}
+	if (n5_dump) {
+		for (off = 0; off < 0x340; off += 4) {
+			val = readl(jenc->jpeg_base + off);
+			if (val)
+				pr_info("jenc r %03x %08x\n", off, val);
+		}
+	}
 }
 
 /*
@@ -606,6 +659,7 @@ static int jpeg_init(struct qcom_jenc_dev *jenc)
 
 static int jpeg_exec(struct qcom_jenc_dev *jenc)
 {
+	n5_before_start(jenc);
 	jpeg_wo_bits(jenc, JPEG_V420_REG_HW_CMD, JPEG_V420_CMD_HW_START_MSK, 1);
 
 	return 0;
@@ -695,8 +749,11 @@ static int jpeg_store_fe_next(struct jenc_context *ectx, struct vb2_buffer *vb2)
 			return -EINVAL;
 
 		buff->plns[pln].dma = sg_dma_address(buff->plns[pln].sgt->sgl);
-		if (!buff->plns[pln].dma)
+		if (!buff->plns[pln].dma || buff->plns[pln].sgt->nents != 1) {
+			dev_err(ectx->jenc->dev, "input plane %u: bus address %pad in %u pieces\n", pln,
+				&buff->plns[pln].dma, buff->plns[pln].sgt->nents);
 			return -EINVAL;
+		}
 
 		buff->plns[pln].size = vb2_plane_size(vb2, pln);
 		if (!buff->plns[pln].size)
@@ -995,8 +1052,10 @@ static int jpeg_store_we_next(struct jenc_context *ectx, struct vb2_buffer *vb2)
 		return -EINVAL;
 
 	dma = sg_dma_address(sgt->sgl);
-	if (!dma)
+	if (!dma || sgt->nents != 1) {
+		dev_err(ectx->jenc->dev, "output: bus address %pad in %u pieces\n", &dma, sgt->nents);
 		return -EINVAL;
+	}
 
 	if (!vb2_plane_vaddr(vb2, 0))
 		return -EINVAL;
@@ -1324,6 +1383,8 @@ static irqreturn_t op_jpeg_irq_top(int irq, void *data)
 	spin_lock_irqsave(&jenc->hw_lock, flags);
 
 	irq_status = jpeg_io_read(jenc, JPEG_V420_REG_INT_STATUS);
+	if (n5_trace)
+		pr_info("jenc irq %08x\n", irq_status);
 	jpeg_wo_bits(jenc, JPEG_V420_REG_INT_CLR, JPEG_V420_IRQ_STATUS_ALL_BITS, irq_status);
 
 	irq_mask = JPEG_V420_IRQ_STATUS_RESET_ACK_MSK;

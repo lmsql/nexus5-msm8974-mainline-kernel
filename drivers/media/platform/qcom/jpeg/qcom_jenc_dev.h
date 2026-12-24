@@ -61,6 +61,7 @@ struct qcom_jenc_dev {
 	int				irq;
 	void __iomem			*jpeg_base;
 	void __iomem			*vbif_base;
+	dma_addr_t			guard_dma;
 	struct clk			*core_clk;
 	struct clk_bulk_data		*clks;
 	int				num_clks;

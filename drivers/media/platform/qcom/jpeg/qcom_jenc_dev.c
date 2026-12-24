@@ -238,6 +238,11 @@ static _DEFINE_DEV_PM_OPS(qcom_jpeg_pm_ops,
 			  qcom_jpeg_pm_system_suspend, qcom_jpeg_pm_system_resume,
 			  qcom_jpeg_pm_suspend, qcom_jpeg_pm_resume, NULL);
 
+static void qcom_jpeg_v4l2_dev_unregister(void *data)
+{
+	v4l2_device_unregister(data);
+}
+
 static int qcom_jpeg_probe(struct platform_device *pdev)
 {
 	const struct qcom_dev_resources *res;
@@ -293,6 +298,9 @@ static int qcom_jpeg_probe(struct platform_device *pdev)
 		}
 		/* ARM32: one range behind the IOMMU for a buffer of scattered pages */
 		dma_set_max_seg_size(jenc->dev, UINT_MAX);
+		/* the first mapping would get bus address 0, which the driver reads as "none" */
+		if (!dmam_alloc_coherent(jenc->dev, PAGE_SIZE, &jenc->guard_dma, GFP_KERNEL))
+			dev_warn(jenc->dev, "no guard page\n");
 	}
 
 	rc = qcom_jpeg_opp_init(jenc);
@@ -328,9 +336,7 @@ static int qcom_jpeg_probe(struct platform_device *pdev)
 		goto err_free_jenc;
 	}
 
-	rc = devm_add_action_or_reset(jenc->dev,
-				      (void (*)(void *))v4l2_device_unregister,
-				      &jenc->v4l2_dev);
+	rc = devm_add_action_or_reset(jenc->dev, qcom_jpeg_v4l2_dev_unregister, &jenc->v4l2_dev);
 	if (rc)
 		goto err_free_jenc;
 
