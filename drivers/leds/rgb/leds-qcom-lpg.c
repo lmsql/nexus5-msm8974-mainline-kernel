@@ -960,8 +960,10 @@ static int lpg_blink_mc_set(struct led_classdev *cdev,
 }
 
 static int lpg_pattern_set(struct lpg_led *led, struct led_pattern *led_pattern,
-			   u32 len, int repeat)
+			   u32 len, int repeat, struct mc_subled *subleds, unsigned int max)
 {
+	struct led_pattern *scaled = NULL;
+	unsigned int j;
 	struct lpg_channel *chan;
 	struct lpg *lpg = led->lpg;
 	struct led_pattern *pattern;
@@ -1095,9 +1097,26 @@ static int lpg_pattern_set(struct lpg_led *led, struct led_pattern *led_pattern,
 	}
 
 
+	/* n5: one table per channel, scaled by the channel's intensity, so that the colour is kept */
+	if (subleds && lpg->lut_base && max) {
+		scaled = kcalloc(actual_len, sizeof(*scaled), GFP_KERNEL);
+		if (!scaled) {
+			ret = -ENOMEM;
+			goto out_free_pattern;
+		}
+	}
+
 	mutex_lock(&lpg->lock);
 
-	if (lpg->lut_base)
+	if (scaled) {
+		for (i = 0; i < led->num_channels; i++) {
+			chan = led->channels[i];
+			lpg_lut_free(lpg, chan->pattern_lo_idx, chan->pattern_hi_idx);
+			chan->pattern_lo_idx = 0;
+			chan->pattern_hi_idx = 0;
+		}
+		ret = 0;
+	} else if (lpg->lut_base)
 		ret = lpg_lut_store(lpg, pattern, actual_len, &lo_idx, &hi_idx);
 	else
 		ret = lpg_lut_store_sdam(lpg, pattern, actual_len, &lo_idx, &hi_idx);
@@ -1107,6 +1126,16 @@ static int lpg_pattern_set(struct lpg_led *led, struct led_pattern *led_pattern,
 
 	for (i = 0; i < led->num_channels; i++) {
 		chan = led->channels[i];
+
+		if (scaled) {
+			if (!subleds[i].intensity)
+				continue;
+			for (j = 0; j < actual_len; j++)
+				scaled[j].brightness = pattern[j].brightness * min(subleds[i].intensity, max) / max;
+			ret = lpg_lut_store(lpg, scaled, actual_len, &lo_idx, &hi_idx);
+			if (ret < 0)
+				goto out_unlock;
+		}
 
 		chan->ramp_tick_ms = delta_t;
 		chan->ramp_ping_pong = ping_pong;
@@ -1122,6 +1151,7 @@ static int lpg_pattern_set(struct lpg_led *led, struct led_pattern *led_pattern,
 out_unlock:
 	mutex_unlock(&lpg->lock);
 out_free_pattern:
+	kfree(scaled);
 	kfree(pattern);
 
 	return ret;
@@ -1134,7 +1164,7 @@ static int lpg_pattern_single_set(struct led_classdev *cdev,
 	struct lpg_led *led = container_of(cdev, struct lpg_led, cdev);
 	int ret;
 
-	ret = lpg_pattern_set(led, pattern, len, repeat);
+	ret = lpg_pattern_set(led, pattern, len, repeat, NULL, 0);
 	if (ret < 0)
 		return ret;
 
@@ -1156,7 +1186,7 @@ static int lpg_pattern_mc_set(struct led_classdev *cdev,
 		triled_mask |= led->channels[i]->triled_mask;
 	triled_set(led->lpg, triled_mask, 0);
 
-	ret = lpg_pattern_set(led, pattern, len, repeat);
+	ret = lpg_pattern_set(led, pattern, len, repeat, mc->subled_info, cdev->max_brightness);
 	if (ret < 0)
 		return ret;
 
@@ -1179,6 +1209,9 @@ static int lpg_pattern_clear(struct lpg_led *led)
 
 	for (i = 0; i < led->num_channels; i++) {
 		chan = led->channels[i];
+		/* n5: each channel may own a table; freeing a shared one twice only clears the same bits */
+		if (i)
+			lpg_lut_free(lpg, chan->pattern_lo_idx, chan->pattern_hi_idx);
 		lpg_sdam_configure_triggers(chan, 0);
 		lpg_clear_pbs_trigger(chan->lpg, chan->lut_mask);
 		chan->pattern_lo_idx = 0;
