@@ -7,6 +7,8 @@
 #include <linux/mutex.h>
 #include <linux/slab.h>
 #include <linux/spinlock.h>
+#include <dt-bindings/sound/qcom,q6afe.h>
+
 #include "q6afe.h"
 #include "q6cvp.h"
 #include "q6cvs.h"
@@ -30,6 +32,8 @@ struct q6voice_path {
 	/* Serialize access to voice path session */
 	struct mutex lock;
 	struct q6voice_path_runtime *runtime;
+	/* in-call recording: our control session on the stream of the modem */
+	struct q6voice_session *cvs;
 };
 
 struct q6voice {
@@ -303,6 +307,45 @@ void q6voice_set_port(struct q6voice *v, enum q6voice_path_type path,
 		p->rx_port = index;
 }
 EXPORT_SYMBOL_GPL(q6voice_set_port);
+
+/* Ask the stream of a call for a copy of the conversation on the voice record port, or end that. */
+int q6voice_record(struct q6voice *v, enum q6voice_path_type path, bool on)
+{
+	struct q6voice_path *p = &v->paths[path];
+	struct q6voice_session *cvs;
+	int ret = 0;
+
+	mutex_lock(&p->lock);
+	if (on && !p->cvs) {
+		cvs = q6cvs_session_create(path);
+		if (IS_ERR(cvs)) {
+			ret = PTR_ERR(cvs);
+			dev_err(v->dev, "no control session on the voice stream: %d\n", ret);
+		} else {
+			ret = q6cvs_record(cvs, true, q6afe_get_port_id(VOICE_RECORD_RX));
+			if (ret) {
+				dev_err(v->dev, "the voice stream refused to record: %d\n", ret);
+				q6voice_session_release(cvs);
+			} else {
+				p->cvs = cvs;
+			}
+		}
+	} else if (!on && p->cvs) {
+		ret = q6cvs_record(p->cvs, false, 0);
+		q6voice_session_release(p->cvs);
+		p->cvs = NULL;
+	}
+	mutex_unlock(&p->lock);
+
+	return ret;
+}
+EXPORT_SYMBOL_GPL(q6voice_record);
+
+bool q6voice_recording(struct q6voice *v, enum q6voice_path_type path)
+{
+	return v->paths[path].cvs != NULL;
+}
+EXPORT_SYMBOL_GPL(q6voice_recording);
 
 u32 q6voice_get_topology(struct q6voice *v, enum q6voice_path_type path,
 			 bool capture)

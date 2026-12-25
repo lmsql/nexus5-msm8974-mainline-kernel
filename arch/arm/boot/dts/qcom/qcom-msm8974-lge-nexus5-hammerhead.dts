@@ -1179,6 +1179,18 @@
 			};
 		};
 
+		voice-record-dai-link {
+			link-name = "Voice Record";
+
+			cpu {
+				sound-dai = <&q6afedai VOICE_RECORD_RX>;
+			};
+
+			platform {
+				sound-dai = <&q6routing>;
+			};
+		};
+
 		slim-capture-dai-link {
 			link-name = "Slimbus Capture";
 

@@ -6,4 +6,7 @@
 
 struct q6voice_session;
 
+struct q6voice_session *q6cvs_session_create(enum q6voice_path_type path);
+int q6cvs_record(struct q6voice_session *cvs, bool start, u16 port_id);
+
 #endif /*_Q6_CVS_H */

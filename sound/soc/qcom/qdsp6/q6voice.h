@@ -25,6 +25,8 @@ int q6voice_get_port(struct q6voice *v, enum q6voice_path_type path,
 void q6voice_set_port(struct q6voice *v, enum q6voice_path_type path,
 		      bool capture, int index);
 
+int q6voice_record(struct q6voice *v, enum q6voice_path_type path, bool on);
+bool q6voice_recording(struct q6voice *v, enum q6voice_path_type path);
 u32 q6voice_get_topology(struct q6voice *v, enum q6voice_path_type path,
 			 bool capture);
 void q6voice_set_topology(struct q6voice *v, enum q6voice_path_type path,
