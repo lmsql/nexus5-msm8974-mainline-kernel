@@ -219,7 +219,7 @@
 #define ISP_LIN	0x37c	/* 17 registers: the corners of the black correction */
 #define ISP_LIN_LAST	0x3bc
 #define ISP_FIRST	0x400
-#define ISP_LAST	0x87c
+#define ISP_LAST	0x90c	/* with the settings of the statistics blocks (0x888 to 0x90c) */
 #define ISP_N		((ISP_LAST - ISP_LIN) / 4 + 1)
 #define ISP_LUTS	8
 #define ISP_LUT_LEN	260	/* the lens shading mesh: 13 x 10 points, two words each */
@@ -1056,6 +1056,116 @@ static void vfe_set_camif_cmd(struct vfe_device *vfe, u8 enable)
 	writel_relaxed(cmd, vfe->base + VFE_0_CAMIF_CMD);
 }
 
+/*
+ * Statistics of the pixel path (the vendor's GPL driver: msm_isp40.c, "stats"). Each of the 8 kinds has a write master
+ * with two addresses that the circuit uses in turn. Both halves of one buffer are given once; the interrupt notes which
+ * half is complete. n5_stats: bit n = kind n (0 BE, 1 BG, 2 BF, 3 AWB, 4 RS, 5 CS, 6 IHIST, 7 BHIST). The blocks
+ * themselves are set and switched on through n5_isp (0x888.., and their bits in 0x18).
+ * Read: /sys/module/qcom_camss/parameters/../../../devices/.../n5_stats_data (see n5_stats_read): for each kind in the mask
+ * a header of 16 bytes (kind, count of completed pictures, length, 0) and the last complete half.
+ */
+#define N5_ST_N		8
+#define N5_ST_HALF	(128 * 1024)
+#define N5_ST_BASE(i)	(0x168 + 0x18 * (i))
+static unsigned int n5_stats;
+module_param(n5_stats, uint, 0644);
+MODULE_PARM_DESC(n5_stats, "statistics outputs of the pixel path to run: bit 1 = BG, bit 2 = BF, ...");
+static struct { void *cpu; dma_addr_t dma; u32 seq; u32 last; } n5_st[N5_ST_N];
+static u32 n5_st_on;
+
+static void n5_stats_start(struct vfe_device *vfe)
+{
+	static const u16 ub[N5_ST_N] = { 64, 128, 128, 16, 8, 16, 16, 16 };
+	u32 off = 1536, on = 0;
+	int i;
+
+	for (i = 0; i < N5_ST_N; i++) {
+		off -= ub[i];
+		writel_relaxed(2u << 30 | off << 16 | (ub[i] - 1), vfe->base + N5_ST_BASE(i) + 0xc);
+		if (!(n5_stats & BIT(i)) || !n5_st[i].cpu)
+			continue;
+		writel_relaxed(n5_st[i].dma, vfe->base + N5_ST_BASE(i));
+		writel_relaxed(n5_st[i].dma + N5_ST_HALF, vfe->base + N5_ST_BASE(i) + 0x4);
+		writel_relaxed(0, vfe->base + N5_ST_BASE(i) + 0x8);
+		writel_relaxed(1, vfe->base + N5_ST_BASE(i) + 0x10);
+		writel_relaxed(0xffffffff, vfe->base + N5_ST_BASE(i) + 0x14);
+		on |= BIT(i);
+	}
+	n5_st_on = on;
+	if (on) {
+		vfe_reg_set(vfe, VFE_0_CGC_OVERRIDE_1, 0x0001ff00);	/* clocks of the statistics write masters, as the vendor driver sets them */
+		vfe_reg_set(vfe, VFE_0_IRQ_MASK_0, on << 16);
+	}
+}
+
+static void n5_stats_stop(struct vfe_device *vfe)
+{
+	if (n5_st_on)
+		vfe_reg_clr(vfe, VFE_0_IRQ_MASK_0, n5_st_on << 16);
+	n5_st_on = 0;
+}
+
+static void n5_stats_isr(struct vfe_device *vfe, u32 value0)
+{
+	u32 pp = readl_relaxed(vfe->base + VFE_0_BUS_PING_PONG_STATUS);
+	int i;
+
+	for (i = 0; i < N5_ST_N; i++)
+		if (value0 & BIT(16 + i)) {
+			n5_st[i].last = (~(pp >> (i + 8))) & 1;
+			n5_st[i].seq++;
+		}
+}
+
+static ssize_t n5_stats_read(struct file *filp, struct kobject *kobj, const struct bin_attribute *attr,
+			     char *buf, loff_t pos, size_t count)
+{
+	size_t at = 0, done = 0;
+	int i;
+
+	for (i = 0; i < N5_ST_N && done < count; i++) {
+		u32 h[4] = { i, n5_st[i].seq, N5_ST_HALF, n5_st[i].last };
+		const u8 *half;
+		size_t part;
+
+		if (!(n5_stats & BIT(i)) || !n5_st[i].cpu)
+			continue;
+		half = (const u8 *)n5_st[i].cpu + (h[3] ? N5_ST_HALF : 0);
+		for (part = 0; part < 2 && done < count; part++) {
+			const u8 *src = part ? half : (const u8 *)h;
+			size_t len = part ? N5_ST_HALF : sizeof(h);
+
+			if (pos < at + len) {
+				size_t o = pos > at ? pos - at : 0, n = min(len - o, count - done);
+
+				memcpy(buf + done, src + o, n);
+				done += n;
+				pos += n;
+			}
+			at += len;
+		}
+	}
+	return done;
+}
+static const BIN_ATTR(n5_stats_data, 0444, n5_stats_read, NULL, 0);
+
+static void n5_stats_init(struct device *dev, struct vfe_device *vfe)
+{
+	int i;
+
+	if (vfe->id != 0 || n5_st[1].cpu)
+		return;
+	for (i = 0; i < N5_ST_N; i++) {
+		n5_st[i].cpu = dma_alloc_coherent(dev, 2 * N5_ST_HALF, &n5_st[i].dma, GFP_KERNEL);
+		if (!n5_st[i].cpu)
+			dev_warn(dev, "n5: no memory for statistics %d\n", i);
+		else
+			memset(n5_st[i].cpu, 0xa5, 2 * N5_ST_HALF);
+	}
+	if (device_create_bin_file(dev, &bin_attr_n5_stats_data))
+		dev_warn(dev, "n5: no statistics file\n");
+}
+
 static void vfe_set_module_cfg(struct vfe_device *vfe, u8 enable)
 {
 	u32 val = VFE_0_MODULE_CFG_DEMUX |
@@ -1069,10 +1179,13 @@ static void vfe_set_module_cfg(struct vfe_device *vfe, u8 enable)
 		val |= VFE_0_MODULE_CFG_DEMOSAIC;
 	}
 
-	if (enable)
+	if (enable) {
 		writel_relaxed(val, vfe->base + VFE_0_MODULE_CFG);
-	else
+		n5_stats_start(vfe);
+	} else {
 		writel_relaxed(0x0, vfe->base + VFE_0_MODULE_CFG);
+		n5_stats_stop(vfe);
+	}
 
 	spin_lock_irqsave(&isp_lock, flags);
 	isp_vfe = enable ? vfe : NULL;
@@ -1177,6 +1290,9 @@ static irqreturn_t vfe_isr(int irq, void *dev)
 		}
 	}
 
+	if (value0 & 0x00ff0000)
+		n5_stats_isr(vfe, value0);
+
 	if (value0 & VFE_0_IRQ_STATUS_0_RESET_ACK)
 		vfe->isr_ops.reset_ack(vfe);
 
@@ -1280,6 +1396,7 @@ static void vfe_subdev_init(struct device *dev, struct vfe_device *vfe)
 	vfe->isr_ops = vfe_isr_ops_gen1;
 	vfe->ops_gen1 = &vfe_ops_gen1_4_1;
 	vfe->video_ops = vfe_video_ops_gen1;
+	n5_stats_init(dev, vfe);
 }
 
 const struct vfe_hw_ops vfe_ops_4_1 = {
