@@ -560,11 +560,25 @@ static struct icc_path *n5_gfx_path, *n5_ocmem_path;
 
 static void n5_vote(unsigned long freq)
 {
+	static u32 last_gfx = ~0, last_ocmem = ~0;
+	u32 gfx = !freq ? 0 : freq > 200000000 ? 6400 : 4000;
+	u32 ocmem = !freq ? 0 : freq > 320000000 ? 7600 : freq > 200000000 ? 4500 : 3000;
+
 	if (!n5_gfx_path)
 		return;
-	icc_set_bw(n5_gfx_path, 0, MBps_to_icc(!freq ? 0 : freq > 200000000 ? 6400 : 4000));
-	icc_set_bw(n5_ocmem_path, 0, MBps_to_icc(!freq ? 0 : freq > 320000000 ? 7600 :
-						 freq > 200000000 ? 4500 : 3000));
+	/*
+	 * This runs for every GPU job (devfreq leaves and enters its idle
+	 * frequency). An unchanged vote still costs synchronous requests to
+	 * the RPM: about 350 a second while a camera picture is on the screen.
+	 */
+	if (gfx != last_gfx) {
+		icc_set_bw(n5_gfx_path, 0, MBps_to_icc(gfx));
+		last_gfx = gfx;
+	}
+	if (ocmem != last_ocmem) {
+		icc_set_bw(n5_ocmem_path, 0, MBps_to_icc(ocmem));
+		last_ocmem = ocmem;
+	}
 }
 
 static int n5_pm_resume(struct msm_gpu *gpu)
