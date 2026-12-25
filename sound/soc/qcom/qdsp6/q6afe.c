@@ -27,8 +27,10 @@
 /* AFE CMDs */
 #define AFE_PORT_CMD_DEVICE_START	0x000100E5
 #define AFE_PORT_CMD_DEVICE_STOP	0x000100E6
-#define AFE_PSEUDOPORT_CMD_START	0x000100CF
-#define AFE_PSEUDOPORT_CMD_STOP		0x000100D0
+#define AFE_PARAM_ID_PSEUDO_PORT_CONFIG	0x00010219
+#define AFE_API_VERSION_PSEUDO_PORT_CONFIG	0x1
+/* real time, by the audio timer */
+#define AFE_PSEUDOPORT_TIMING_MODE_TIMER	0x1
 #define AFE_PORT_CMD_SET_PARAM_V2	0x000100EF
 #define AFE_SVC_CMD_SET_PARAM		0x000100f3
 #define AFE_PORT_CMDRSP_GET_PARAM_V2	0x00010106
@@ -624,7 +626,17 @@ struct afe_param_id_usb_audio_svc_interval {
 	u32	svc_interval;
 } __packed;
 
+struct afe_param_id_pseudo_port_cfg {
+	u32	cfg_minor_version;
+	u16	bit_width;
+	u16	num_channels;
+	u16	data_format;
+	u16	timing_mode;
+	u32	sample_rate;
+} __packed;
+
 union afe_port_config {
+	struct afe_param_id_pseudo_port_cfg pseudo_cfg;
 	struct afe_param_id_hdmi_multi_chan_audio_cfg hdmi_multi_ch;
 	struct afe_param_id_slimbus_cfg           slim_cfg;
 	struct afe_param_id_i2s_cfg	i2s_cfg;
@@ -1033,8 +1045,6 @@ static int q6afe_callback(struct apr_device *adev, const struct apr_resp_pkt *da
 		case AFE_PORT_CMD_SET_PARAM_V2:
 		case AFE_PORT_CMD_DEVICE_STOP:
 		case AFE_PORT_CMD_DEVICE_START:
-		case AFE_PSEUDOPORT_CMD_START:
-		case AFE_PSEUDOPORT_CMD_STOP:
 		case AFE_SVC_CMD_SET_PARAM:
 			port = q6afe_find_port(afe, hdr->token);
 			if (port) {
@@ -1329,43 +1339,26 @@ EXPORT_SYMBOL_GPL(q6afe_port_set_sysclk);
  *
  * Return: Will be an negative on packet size on success.
  */
-struct afe_pseudoport_cmd {
-	u16 port_id;
-	u16 timing;	/* start only: 0 as fast as possible, 1 by the audio timer */
-} __packed;
-
-/* A pseudo port has no hardware and no configuration: it is only started and stopped. */
-static int q6afe_pseudoport(struct q6afe_port *port, bool start)
+/**
+ * q6afe_pseudo_port_prepare() - Prepare a pseudo afe port (no hardware behind it).
+ *
+ * @port: Instance of afe port
+ * @rate: sample rate
+ * @channels: number of channels
+ */
+void q6afe_pseudo_port_prepare(struct q6afe_port *port, unsigned int rate,
+			       unsigned int channels)
 {
-	struct q6afe *afe = port->afe;
-	struct afe_pseudoport_cmd *cmd;
-	struct apr_pkt *pkt;
-	int pkt_size = APR_HDR_SIZE + sizeof(*cmd);
-	u32 opcode = start ? AFE_PSEUDOPORT_CMD_START : AFE_PSEUDOPORT_CMD_STOP;
-	int ret;
+	struct afe_param_id_pseudo_port_cfg *cfg = &port->port_cfg.pseudo_cfg;
 
-	void *p __free(kfree) = kzalloc(pkt_size, GFP_KERNEL);
-	if (!p)
-		return -ENOMEM;
-
-	pkt = p;
-	cmd = p + APR_HDR_SIZE;
-	pkt->hdr.hdr_field = APR_HDR_FIELD(APR_MSG_TYPE_SEQ_CMD,
-					   APR_HDR_LEN(APR_HDR_SIZE),
-					   APR_PKT_VER);
-	pkt->hdr.pkt_size = pkt_size;
-	pkt->hdr.token = port->token;
-	pkt->hdr.opcode = opcode;
-	cmd->port_id = port->id;
-	cmd->timing = start ? 1 : 0;
-
-	ret = afe_apr_send_pkt(afe, pkt, port, opcode);
-	if (ret)
-		dev_err(afe->dev, "AFE pseudo port 0x%x %s failed %d\n",
-			port->id, start ? "start" : "stop", ret);
-
-	return ret;
+	cfg->cfg_minor_version = AFE_API_VERSION_PSEUDO_PORT_CONFIG;
+	cfg->bit_width = 16;
+	cfg->num_channels = channels;
+	cfg->data_format = 0;
+	cfg->timing_mode = AFE_PSEUDOPORT_TIMING_MODE_TIMER;
+	cfg->sample_rate = rate;
 }
+EXPORT_SYMBOL_GPL(q6afe_pseudo_port_prepare);
 
 int q6afe_port_stop(struct q6afe_port *port)
 {
@@ -1375,9 +1368,6 @@ int q6afe_port_stop(struct q6afe_port *port)
 	int port_id = port->id;
 	int ret = 0;
 	int index, pkt_size;
-
-	if (port_id == AFE_PORT_ID_VOICE_RECORD_RX)
-		return q6afe_pseudoport(port, false);
 
 	index = port->token;
 	if (index < 0 || index >= AFE_PORT_MAX) {
@@ -1768,9 +1758,6 @@ int q6afe_port_start(struct q6afe_port *port)
 	struct apr_pkt *pkt;
 	int pkt_size;
 
-	if (port_id == AFE_PORT_ID_VOICE_RECORD_RX)
-		return q6afe_pseudoport(port, true);
-
 	ret  = q6afe_port_set_param_v2(port, &port->port_cfg, param_id,
 				       AFE_MODULE_AUDIO_DEV_INTERFACE,
 				       sizeof(port->port_cfg));
@@ -1906,7 +1893,7 @@ struct q6afe_port *q6afe_port_get_from_id(struct device *dev, int id)
 		cfg_type = AFE_PARAM_ID_CODEC_DMA_CONFIG;
 		break;
 	case AFE_PORT_ID_VOICE_RECORD_RX:
-		cfg_type = 0;
+		cfg_type = AFE_PARAM_ID_PSEUDO_PORT_CONFIG;
 		break;
 	case AFE_PORT_ID_USB_RX:
 		cfg_type = AFE_PARAM_ID_USB_AUDIO_CONFIG;

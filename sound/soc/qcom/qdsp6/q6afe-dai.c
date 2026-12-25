@@ -747,7 +747,19 @@ static const struct snd_soc_dai_ops q6i2s_ops = {
 	.set_sysclk		= q6afe_mi2s_set_sysclk,
 };
 
+static int q6pseudo_hw_params(struct snd_pcm_substream *substream,
+			      struct snd_pcm_hw_params *params,
+			      struct snd_soc_dai *dai)
+{
+	struct q6afe_dai_data *dai_data = dev_get_drvdata(dai->dev);
+
+	q6afe_pseudo_port_prepare(dai_data->port[dai->id], params_rate(params),
+				  params_channels(params));
+	return 0;
+}
+
 static const struct snd_soc_dai_ops q6pseudo_ops = {
+	.hw_params	= q6pseudo_hw_params,
 	.probe		= msm_dai_q6_dai_probe,
 	.remove		= msm_dai_q6_dai_remove,
 	.prepare	= q6afe_dai_prepare,
