@@ -28,6 +28,7 @@ properties:
       - usb-dcp                   # USB dedicated charging port
       - usb-cdp                   # USB charging downstream port
       - usb-aca                   # USB accessory charger adapter
+      - wireless                  # wireless charging receiver
     description:
       Type of the charger, e.g. "mains" for a wall charger.
 

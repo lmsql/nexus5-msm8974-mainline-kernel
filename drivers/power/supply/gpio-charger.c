@@ -158,6 +158,8 @@ static enum power_supply_type gpio_charger_get_type(struct device *dev)
 			return POWER_SUPPLY_TYPE_BATTERY;
 		if (!strcmp("ups", chargetype))
 			return POWER_SUPPLY_TYPE_UPS;
+		if (!strcmp("wireless", chargetype))
+			return POWER_SUPPLY_TYPE_WIRELESS;
 		if (!strcmp("mains", chargetype))
 			return POWER_SUPPLY_TYPE_MAINS;
 		if (!strcmp("usb-sdp", chargetype))
