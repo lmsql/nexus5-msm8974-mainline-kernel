@@ -213,6 +213,45 @@
 		led-max-microamp = <100000>;
 		amstaos,proximity-diodes = <1>;
 	};
+
+	/*
+	 * BCM20793 NFC controller. No kernel driver: the NFC service of Android talks to it through
+	 * i2c-dev and the three lines below. The node is here so that the hardware is described.
+	 */
+	nfc@77 {
+		compatible = "brcm,bcm20793-nfc";
+		reg = <0x77>;
+		interrupts-extended = <&tlmm 59 IRQ_TYPE_EDGE_RISING>;
+		enable-gpios = <&tlmm 94 GPIO_ACTIVE_HIGH>;
+		wakeup-gpios = <&tlmm 92 GPIO_ACTIVE_HIGH>;
+		status = "disabled";
+	};
+};
+
+/ {
+	/*
+	 * BQ51013B wireless charging receiver (3.4 kernel: ti,bq51013b). It has no bus: PM8941 GPIO 34
+	 * goes low while the phone sits on a pad, GPIO 23 high stops the receiver. Driver not enabled
+	 * (CONFIG_CHARGER_GPIO), not tested on a pad yet.
+	 */
+	wireless-charger {
+		compatible = "gpio-charger";
+		charger-type = "wireless";
+		gpios = <&pm8941_gpios 34 GPIO_ACTIVE_LOW>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&wlc_pins>;
+	};
+};
+
+&pm8941_gpios {
+	wlc_pins: wlc-state {
+		pins = "gpio34";
+		function = "normal";
+
+		bias-pull-up;
+		input-enable;
+		power-source = <PM8941_GPIO_S3>;
+	};
 };
 
 &blsp2_i2c5 {

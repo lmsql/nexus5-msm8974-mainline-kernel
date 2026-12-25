@@ -758,6 +758,35 @@
 			};
 		};
 
+		/*
+		 * Crypto engine 2 (the one the 3.4 kernel gave to Linux: qcedev/qcrypto at fd440000, BAM
+		 * interrupt 236, pipe pair 2). Crypto engine 1 at fd400000 belongs to the secure world.
+		 * Kept disabled: the qce driver is marked BROKEN in this kernel and is slower than the CPU.
+		 */
+		cryptobam: dma-controller@fd444000 {
+			compatible = "qcom,bam-v1.4.0";
+			reg = <0xfd444000 0x15000>;
+			interrupts = <GIC_SPI 236 IRQ_TYPE_LEVEL_HIGH>;
+			clocks = <&gcc GCC_CE2_CLK>;
+			clock-names = "bam_clk";
+			#dma-cells = <1>;
+			qcom,ee = <1>;
+			qcom,controlled-remotely;
+			status = "disabled";
+		};
+
+		crypto: crypto@fd45a000 {
+			compatible = "qcom,crypto-v5.1";
+			reg = <0xfd45a000 0x6000>;
+			clocks = <&gcc GCC_CE2_AHB_CLK>,
+				 <&gcc GCC_CE2_AXI_CLK>,
+				 <&gcc GCC_CE2_CLK>;
+			clock-names = "iface", "bus", "core";
+			dmas = <&cryptobam 4>, <&cryptobam 5>;
+			dma-names = "rx", "tx";
+			status = "disabled";
+		};
+
 		rng@f9bff000 {
 			compatible = "qcom,prng";
 			reg = <0xf9bff000 0x200>;
