@@ -64,6 +64,7 @@ struct qcom_icc_provider {
 	const struct rpm_clk_resource *bus_clk_desc;
 	struct clk *bus_clk;
 	bool keep_alive;
+	u32 keep_alive_khz;
 	bool ignore_enxio;
 	int num_intf_clks;
 	struct clk_bulk_data intf_clks[] __counted_by(num_intf_clks);
@@ -134,6 +135,7 @@ struct qcom_icc_desc {
 	const char * const *intf_clocks;
 	size_t num_intf_clocks;
 	bool keep_alive;
+	u32 keep_alive_khz;
 	enum qcom_icc_type type;
 	const struct regmap_config *regmap_cfg;
 	unsigned int qos_offset;

@@ -448,7 +448,7 @@ static int qcom_icc_set(struct icc_node *src, struct icc_node *dst)
 	 * to vote for a value that's below the lower threshold, so let's not do so.
 	 */
 	if (qp->keep_alive)
-		active_rate = max(ICC_BUS_CLK_MIN_RATE, active_rate);
+		active_rate = max3(ICC_BUS_CLK_MIN_RATE, (u64)qp->keep_alive_khz, active_rate);
 
 	/* Some providers have a non-RPM-owned bus clock - convert kHz->Hz for the CCF */
 	if (qp->bus_clk) {
@@ -576,6 +576,15 @@ int qnoc_probe(struct platform_device *pdev)
 
 	qp->ignore_enxio = desc->ignore_enxio;
 	qp->keep_alive = desc->keep_alive;
+	qp->keep_alive_khz = desc->keep_alive_khz;
+	/*
+	 * clk-smd-rpm hands every RPM bus clock off at INT_MAX in both sets. A bus whose
+	 * aggregate is 0 would never be sent (0 equals the zero-initialised cache) and
+	 * stay at maximum for ever: on msm8974 the system NoC at maximum alone holds
+	 * VDD_DIG at 1.02 V and VDD_MEM at 1.05 V. Make the first aggregation always send.
+	 */
+	qp->bus_clk_rate[QCOM_SMD_RPM_ACTIVE_STATE] = U32_MAX;
+	qp->bus_clk_rate[QCOM_SMD_RPM_SLEEP_STATE] = U32_MAX;
 	qp->type = desc->type;
 	qp->qos_offset = desc->qos_offset;
 

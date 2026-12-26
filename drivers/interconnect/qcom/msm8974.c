@@ -1591,6 +1591,9 @@ static const struct qcom_icc_desc msm8974_snoc = {
 	.bus_clk_desc = &bus_1_clk,
 	.get_bw = msm8974_get_bw,
 	.ignore_enxio = true,
+	/* as the stock hammerhead kernel: snoc_msmbus_a_clk is kept at 100 MHz in the active set */
+	.keep_alive = true,
+	.keep_alive_khz = 100000,
 };
 
 static const struct of_device_id msm8974_noc_of_match[] = {
