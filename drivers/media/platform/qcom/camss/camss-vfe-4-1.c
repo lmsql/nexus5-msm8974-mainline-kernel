@@ -1149,6 +1149,21 @@ static ssize_t n5_stats_read(struct file *filp, struct kobject *kobj, const stru
 }
 static const BIN_ATTR(n5_stats_data, 0444, n5_stats_read, NULL, 0);
 
+/* When the driver lets go of the device (module unload too): the file and the buffers go, or the file would outlive this code. */
+static void n5_stats_exit(void *data)
+{
+	struct device *dev = data;
+	int i;
+
+	device_remove_bin_file(dev, &bin_attr_n5_stats_data);
+	n5_st_on = 0;
+	for (i = 0; i < N5_ST_N; i++) {
+		if (n5_st[i].cpu)
+			dma_free_coherent(dev, 2 * N5_ST_HALF, n5_st[i].cpu, n5_st[i].dma);
+		memset(&n5_st[i], 0, sizeof(n5_st[i]));
+	}
+}
+
 static void n5_stats_init(struct device *dev, struct vfe_device *vfe)
 {
 	int i;
@@ -1164,6 +1179,8 @@ static void n5_stats_init(struct device *dev, struct vfe_device *vfe)
 	}
 	if (device_create_bin_file(dev, &bin_attr_n5_stats_data))
 		dev_warn(dev, "n5: no statistics file\n");
+	if (devm_add_action(dev, n5_stats_exit, dev))
+		dev_warn(dev, "n5: statistics stay after unload\n");
 }
 
 static void vfe_set_module_cfg(struct vfe_device *vfe, u8 enable)
