@@ -2218,6 +2218,8 @@ static void mt9m114_ifp_cleanup(struct mt9m114 *sensor)
 
 static int mt9m114_power_on(struct mt9m114 *sensor)
 {
+	unsigned long boot;
+	unsigned int tries;
 	int ret;
 
 	/* Enable power and clocks. */
@@ -2264,11 +2266,23 @@ static int mt9m114_power_on(struct mt9m114 *sensor)
 
 	/*
 	 * Wait for the sensor to be ready to accept I2C commands by polling the
-	 * command register to wait for initialization to complete.
+	 * command register to wait for initialization to complete. The sensor
+	 * boots with its own clock: the time is for 24 MHz, a slower clock takes
+	 * longer. A sensor that still boots can hold the bus, so one failed
+	 * read is not the end.
 	 */
-	usleep_range(44500, 50000);
+	boot = max(24000000 / (clk_get_rate(sensor->clk) / 1000), 1000UL);
+	usleep_range(45 * boot, 50 * boot);
 
-	ret = mt9m114_poll_command(sensor, MT9M114_COMMAND_REGISTER_SET_STATE);
+	for (tries = 0; tries < 3; tries++) {
+		ret = mt9m114_poll_command(sensor,
+					   MT9M114_COMMAND_REGISTER_SET_STATE);
+		if (ret >= 0)
+			break;
+		dev_warn(&sensor->client->dev,
+			 "not ready after power on (%d), try %u\n", ret, tries);
+		msleep(20);
+	}
 	if (ret < 0)
 		goto error_clock;
 
