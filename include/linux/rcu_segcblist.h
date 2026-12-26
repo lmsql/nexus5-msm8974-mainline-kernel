@@ -193,7 +193,7 @@ struct rcu_segcblist {
 	struct rcu_head *head;
 	struct rcu_head **tails[RCU_CBLIST_NSEGS];
 	struct rcu_gp_seq gp_seq[RCU_CBLIST_NSEGS];
-#ifdef CONFIG_RCU_NOCB_CPU
+#if defined(CONFIG_RCU_NOCB_CPU) && !defined(__GENKSYMS__)
 	atomic_long_t len;
 #else
 	long len;
