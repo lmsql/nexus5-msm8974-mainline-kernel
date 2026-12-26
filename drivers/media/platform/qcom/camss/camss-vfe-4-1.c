@@ -222,7 +222,7 @@
 #define ISP_LAST	0x87c
 #define ISP_N		((ISP_LAST - ISP_LIN) / 4 + 1)
 #define ISP_LUTS	8
-#define ISP_LUT_LEN	256
+#define ISP_LUT_LEN	260	/* the lens shading mesh: 13 x 10 points, two words each */
 static DEFINE_SPINLOCK(isp_lock);
 static struct vfe_device *isp_vfe;
 static u32 isp_val[ISP_N];
@@ -330,7 +330,7 @@ static const struct kernel_param_ops isp_reg_ops = { .set = isp_reg_set, .get = 
 module_param_cb(n5_isp, &isp_reg_ops, NULL, 0644);
 MODULE_PARM_DESC(n5_isp, "colour blocks of the pixel path: offset=value ... in hex");
 
-/* "table v0 v1 ..." in hex, up to 256 values */
+/* "table v0 v1 ..." in hex, up to 260 values */
 static int isp_lut_set(const char *val, const struct kernel_param *kp)
 {
 	char *copy = kstrdup(val, GFP_KERNEL), *p = copy, *w;
