@@ -7,6 +7,8 @@
  * Copyright (C) 2020 Linaro Ltd.
  */
 
+#include <media/v4l2-event.h>
+
 #include "camss.h"
 #include "camss-vfe.h"
 #include "camss-vfe-gen1.h"
@@ -235,6 +237,7 @@ static int vfe_enable_output(struct vfe_line *line)
 	}
 
 	output->sequence = 0;
+	output->starts = 0;
 	output->gen1.wait_sof = 0;
 	output->wait_reg_update = 0;
 	reinit_completion(&output->sof);
@@ -531,6 +534,7 @@ static void vfe_isr_halt_ack(struct vfe_device *vfe)
  */
 static void vfe_isr_sof(struct vfe_device *vfe, enum vfe_line_id line_id)
 {
+	struct v4l2_event ev = { .type = V4L2_EVENT_FRAME_SYNC };
 	struct vfe_output *output;
 	unsigned long flags;
 
@@ -540,7 +544,11 @@ static void vfe_isr_sof(struct vfe_device *vfe, enum vfe_line_id line_id)
 		output->gen1.wait_sof = 0;
 		complete(&output->sof);
 	}
+	ev.u.frame_sync.frame_sequence = output->starts++;
 	spin_unlock_irqrestore(&vfe->output_lock, flags);
+
+	if (vfe->line[line_id].subdev.devnode)
+		v4l2_event_queue(vfe->line[line_id].subdev.devnode, &ev);
 }
 
 /*
@@ -652,7 +660,9 @@ static void vfe_isr_wm_done(struct vfe_device *vfe, u8 wm)
 	}
 
 	ready_buf->vb.vb2_buf.timestamp = ts;
-	ready_buf->vb.sequence = output->sequence++;
+	/* the number that the start of this frame had, so that frames without a buffer are counted too */
+	ready_buf->vb.sequence = output->starts ? output->starts - 1 : output->sequence;
+	output->sequence++;
 
 	/* Get next buffer */
 	output->buf[!active_index] = vfe_buf_get_pending(output);

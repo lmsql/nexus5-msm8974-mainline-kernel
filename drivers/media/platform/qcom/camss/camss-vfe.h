@@ -77,6 +77,7 @@ struct vfe_output {
 	};
 	enum vfe_output_state state;
 	unsigned int sequence;
+	unsigned int starts;	/* frames that the sensor began since the output was enabled */
 
 	int wait_reg_update;
 	struct completion sof;
