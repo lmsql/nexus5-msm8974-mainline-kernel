@@ -512,6 +512,29 @@ static int qcom_icc_set(struct icc_node *src, struct icc_node *dst)
 	return 0;
 }
 
+/*
+ * icc_sync_state() only calls ->set() for nodes that had an initial bandwidth, so a
+ * provider without one never gets its bus clock rate sent and stays at the INT_MAX
+ * that clk-smd-rpm handed off. Send the aggregated (or keep-alive) rate here.
+ */
+void qcom_icc_rpm_sync_state(struct device *dev)
+{
+	struct qcom_icc_provider *qp = dev_get_drvdata(dev);
+	struct icc_node *n;
+	int ret;
+
+	icc_sync_state(dev);
+
+	if (!qp || list_empty(&qp->provider.nodes))
+		return;
+	n = list_first_entry(&qp->provider.nodes, struct icc_node, node_list);
+	ret = qcom_icc_set(n, n);
+	dev_info(dev, "bus clock after sync: active %u kHz, sleep %u kHz (%d)\n",
+		 qp->bus_clk_rate[QCOM_SMD_RPM_ACTIVE_STATE],
+		 qp->bus_clk_rate[QCOM_SMD_RPM_SLEEP_STATE], ret);
+}
+EXPORT_SYMBOL(qcom_icc_rpm_sync_state);
+
 int qnoc_probe(struct platform_device *pdev)
 {
 	struct device *dev = &pdev->dev;
