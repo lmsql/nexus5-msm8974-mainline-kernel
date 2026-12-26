@@ -10,6 +10,7 @@
 #include <linux/io.h>
 #include <linux/interrupt.h>
 #include <linux/slab.h>
+#include <linux/spinlock.h>
 
 #include <linux/rpmsg.h>
 #include <linux/soc/qcom/smd-rpm.h>
@@ -29,6 +30,9 @@ struct qcom_smd_rpm {
 	struct device *dev;
 
 	struct completion ack;
+	spinlock_t ack_lock;		/* wait_id, waiting, ack */
+	u32 wait_id;
+	bool waiting;
 	struct mutex lock;
 	int ack_status;
 };
@@ -106,6 +110,8 @@ int qcom_rpm_smd_write(struct qcom_smd_rpm *rpm,
 		u8 payload[];
 	} *pkt;
 	size_t size = sizeof(*pkt) + count;
+	unsigned long flags;
+	u32 id_now;
 
 	/* SMD packets to the RPM may not exceed 256 bytes */
 	if (WARN_ON(size >= 256))
@@ -120,12 +126,24 @@ int qcom_rpm_smd_write(struct qcom_smd_rpm *rpm,
 	pkt->hdr.service_type = cpu_to_le32(RPM_SERVICE_TYPE_REQUEST);
 	pkt->hdr.length = cpu_to_le32(sizeof(struct qcom_rpm_request) + count);
 
-	pkt->req.msg_id = cpu_to_le32(msg_id++);
+	id_now = msg_id++;
+	pkt->req.msg_id = cpu_to_le32(id_now);
 	pkt->req.flags = cpu_to_le32(state);
 	pkt->req.type = cpu_to_le32(type);
 	pkt->req.id = cpu_to_le32(id);
 	pkt->req.data_len = cpu_to_le32(count);
 	memcpy(pkt->payload, buf, count);
+
+	/*
+	 * Only the answer to this very request counts. An answer that comes after
+	 * its timeout would otherwise end the wait for the next request at once,
+	 * and from then on every request would return one step too early.
+	 */
+	spin_lock_irqsave(&rpm->ack_lock, flags);
+	rpm->wait_id = id_now;
+	rpm->waiting = true;
+	reinit_completion(&rpm->ack);
+	spin_unlock_irqrestore(&rpm->ack_lock, flags);
 
 	ret = rpmsg_send(rpm->rpm_channel, pkt, size);
 	if (ret)
@@ -133,11 +151,17 @@ int qcom_rpm_smd_write(struct qcom_smd_rpm *rpm,
 
 	left = wait_for_completion_timeout(&rpm->ack, RPM_REQUEST_TIMEOUT);
 	if (!left)
+		dev_warn_ratelimited(rpm->dev, "no answer to request %#x (type %#x id %u)\n",
+				     id_now, type, id);
+	if (!left)
 		ret = -ETIMEDOUT;
 	else
 		ret = rpm->ack_status;
 
 out:
+	spin_lock_irqsave(&rpm->ack_lock, flags);
+	rpm->waiting = false;
+	spin_unlock_irqrestore(&rpm->ack_lock, flags);
 	kfree(pkt);
 	mutex_unlock(&rpm->lock);
 	return ret;
@@ -158,7 +182,9 @@ static int qcom_smd_rpm_callback(struct rpmsg_device *rpdev,
 	const u8 *end = buf + hdr_length;
 	char msgbuf[32];
 	int status = 0;
-	u32 len, msg_length;
+	u32 len, msg_length, ack_id = 0;
+	bool has_id = false;
+	unsigned long flags;
 
 	if (le32_to_cpu(hdr->service_type) != RPM_SERVICE_TYPE_REQUEST ||
 	    hdr_length < sizeof(struct qcom_rpm_message)) {
@@ -171,6 +197,8 @@ static int qcom_smd_rpm_callback(struct rpmsg_device *rpdev,
 		msg_length = le32_to_cpu(msg->length);
 		switch (le32_to_cpu(msg->msg_type)) {
 		case RPM_MSG_TYPE_MSG_ID:
+			ack_id = le32_to_cpu(msg->msg_id);
+			has_id = true;
 			break;
 		case RPM_MSG_TYPE_ERR:
 			len = min_t(u32, ALIGN(msg_length, 4), sizeof(msgbuf));
@@ -187,8 +215,15 @@ static int qcom_smd_rpm_callback(struct rpmsg_device *rpdev,
 		buf = PTR_ALIGN(buf + 2 * sizeof(u32) + msg_length, 4);
 	}
 
-	rpm->ack_status = status;
-	complete(&rpm->ack);
+	spin_lock_irqsave(&rpm->ack_lock, flags);
+	if (rpm->waiting && (!has_id || ack_id == rpm->wait_id)) {
+		rpm->waiting = false;
+		rpm->ack_status = status;
+		complete(&rpm->ack);
+	} else {
+		dev_warn_ratelimited(rpm->dev, "late answer to request %#x dropped\n", ack_id);
+	}
+	spin_unlock_irqrestore(&rpm->ack_lock, flags);
 	return 0;
 }
 
@@ -202,6 +237,7 @@ static int qcom_smd_rpm_probe(struct rpmsg_device *rpdev)
 
 	mutex_init(&rpm->lock);
 	init_completion(&rpm->ack);
+	spin_lock_init(&rpm->ack_lock);
 
 	rpm->dev = &rpdev->dev;
 	rpm->rpm_channel = rpdev->ept;

@@ -1418,8 +1418,10 @@ static int qcom_smd_parse_edge(struct device *dev,
 		goto put_node;
 	}
 
-	ret = devm_request_irq(dev, irq,
-			       qcom_smd_edge_intr, IRQF_TRIGGER_RISING,
+	/* The answers of the RPM are needed in the noirq phase too: power domains go on there */
+	ret = devm_request_irq(dev, irq, qcom_smd_edge_intr,
+			       IRQF_TRIGGER_RISING |
+			       (edge->edge_id == 15 ? IRQF_NO_SUSPEND : 0),
 			       node->name, edge);
 	if (ret) {
 		dev_err(dev, "failed to request smd irq\n");
