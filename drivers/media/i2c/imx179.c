@@ -131,8 +131,9 @@ struct imx179 {
 	struct media_pad pad;
 	bool powered;
 	struct v4l2_ctrl_handler ctrls;
-	struct v4l2_ctrl *exposure;
+	struct v4l2_ctrl *exposure;	/* cluster with the gain: keep the two together */
 	struct v4l2_ctrl *gain;
+	bool in_vblank;
 	struct v4l2_ctrl *hblank;
 	struct v4l2_ctrl *vblank;
 	const struct imx179_mode *mode;
@@ -185,70 +186,60 @@ static int imx179_write16(struct imx179 *imx179, unsigned int reg, unsigned int 
 	return ret ? ret : regmap_write(imx179->regmap, reg + 1, val & 0xff);
 }
 
+/*
+ * New values, written right after the start of a frame: the length counts from the next frame, the exposure from
+ * the one after that, the gain from the next one. Only the length is in a group hold (half of a new one gave a
+ * frame of 1.8 s). A hold defers the gain by a frame, and with a hold in every frame a gain that is meant for one
+ * picture never arrives at all (measured on a Nexus 5, 26 Dec).
+ */
+static int imx179_write_timing(struct imx179 *imx179, int vblank, int exposure, int gain)
+{
+	int ret;
+
+	ret = regmap_write(imx179->regmap, IMX179_REG_GROUP_HOLD, 1);
+	if (!ret)
+		ret = imx179_write16(imx179, IMX179_REG_FRAME_LENGTH, imx179->mode->height + vblank);
+	regmap_write(imx179->regmap, IMX179_REG_GROUP_HOLD, 0);
+	if (!ret)
+		ret = imx179_write16(imx179, IMX179_REG_EXPOSURE, exposure);
+	if (!ret)
+		ret = imx179_write16(imx179, IMX179_REG_GAIN, gain);
+	return ret;
+}
+
 static int imx179_set_ctrl(struct v4l2_ctrl *ctrl)
 {
 	struct imx179 *imx179 = container_of(ctrl->handler,
 					     struct imx179, ctrls);
-	int ret = 0;
+	int ret;
 
 	/* The longest exposure depends on the frame length. */
 	if (ctrl->id == V4L2_CID_VBLANK) {
 		int max = imx179->mode->height + ctrl->val - IMX179_EXPOSURE_MARGIN;
 
+		imx179->in_vblank = true;	/* a shortened exposure is written below, with the frame length */
 		ret = __v4l2_ctrl_modify_range(imx179->exposure, 1, max, 1,
 					       min(2500, max));
+		imx179->in_vblank = false;
 		if (ret)
 			return ret;
 	}
 
 	/* The sensor has no power before the stream starts; s_stream
 	 * writes all current values. */
-	if (!imx179->streaming)
+	if (!imx179->streaming || imx179->in_vblank)
 		return 0;
 
 	switch (ctrl->id) {
 	case V4L2_CID_VBLANK:
-		/* Both bytes must arrive together too: a frame that saw
-		 * half of a new length ran for 1.8 s. */
-		ret = regmap_write(imx179->regmap, IMX179_REG_GROUP_HOLD, 1);
-		if (!ret)
-			ret = imx179_write16(imx179, IMX179_REG_FRAME_LENGTH,
-					     imx179->mode->height + ctrl->val);
-		regmap_write(imx179->regmap, IMX179_REG_GROUP_HOLD, 0);
-		return ret;
-	case V4L2_CID_EXPOSURE:
-	case V4L2_CID_ANALOGUE_GAIN:
-		/* Vendor method (camd): wrap the register pair in
-		 * group hold (0x0104) so both bytes latch together
-		 * at the next frame boundary instead of tearing
-		 * mid-readout (which also left gain stuck). */
-		ret = regmap_write(imx179->regmap, IMX179_REG_GROUP_HOLD, 1);
-		if (!ret) {
-			if (ctrl->id == V4L2_CID_EXPOSURE) {
-				ret = regmap_write(imx179->regmap,
-						   IMX179_REG_EXPOSURE,
-						   ctrl->val >> 8);
-				if (!ret)
-					ret = regmap_write(imx179->regmap,
-							   IMX179_REG_EXPOSURE + 1,
-							   ctrl->val & 0xff);
-			} else {
-				ret = regmap_write(imx179->regmap,
-						   IMX179_REG_GAIN,
-						   ctrl->val >> 8);
-				if (!ret)
-					ret = regmap_write(imx179->regmap,
-							   IMX179_REG_GAIN + 1,
-							   ctrl->val & 0xff);
-			}
-			regmap_write(imx179->regmap, IMX179_REG_GROUP_HOLD, 0);
-		}
-		break;
+		return imx179_write_timing(imx179, ctrl->val, imx179->exposure->cur.val,
+					   imx179->gain->cur.val);
+	case V4L2_CID_EXPOSURE:	/* with the gain, see v4l2_ctrl_cluster() */
+		return imx179_write_timing(imx179, imx179->vblank->cur.val, imx179->exposure->val,
+					   imx179->gain->val);
 	default:
-		ret = -EINVAL;
-		break;
+		return -EINVAL;
 	}
-	return ret;
 }
 
 static const struct v4l2_ctrl_ops imx179_ctrl_ops = {
@@ -549,6 +540,7 @@ static int imx179_probe(struct i2c_client *client)
 		ret = imx179->ctrls.error;
 		goto err_power;
 	}
+	v4l2_ctrl_cluster(2, &imx179->exposure);
 	imx179->sd.ctrl_handler = &imx179->ctrls;
 
 	v4l2_i2c_subdev_init(&imx179->sd, client, &imx179_subdev_ops);
