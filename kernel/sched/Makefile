@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: GPL-2.0
 
+ccflags-y += -O2
 CONTEXT_ANALYSIS_core.o := y
 CONTEXT_ANALYSIS_fair.o := y
 

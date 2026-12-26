@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-2.0
 
 # Branch profiling isn't noinstr-safe
+ccflags-y += -O2
 ifdef CONFIG_TRACE_BRANCH_PROFILING
 CFLAGS_sched_clock.o += -DDISABLE_BRANCH_PROFILING
 endif

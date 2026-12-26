@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: GPL-2.0
+subdir-ccflags-y += -O2
 ccflags-y := -I $(src)
 ccflags-y += -I $(obj)/generated
 ccflags-y += -I $(src)/disp/dpu1
