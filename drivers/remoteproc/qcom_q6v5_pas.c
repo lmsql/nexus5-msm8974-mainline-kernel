@@ -20,6 +20,7 @@
 #include <linux/of_reserved_mem.h>
 #include <linux/platform_device.h>
 #include <linux/pm_domain.h>
+#include <linux/pm_qos.h>
 #include <linux/pm_runtime.h>
 #include <linux/firmware/qcom/qcom_pas.h>
 #include <linux/firmware/qcom/qcom_scm.h>
@@ -278,7 +279,7 @@ static int qcom_pas_map_carveout(struct rproc *rproc, phys_addr_t mem_phys, size
 	return ret;
 }
 
-static int qcom_pas_start(struct rproc *rproc)
+static int __qcom_pas_start(struct rproc *rproc)
 {
 	struct qcom_pas *pas = rproc->priv;
 	int ret;
@@ -385,6 +386,23 @@ disable_irqs:
 
 	/* firmware is used to pass reference from qcom_pas_start(), drop it now */
 	pas->firmware = NULL;
+
+	return ret;
+}
+
+static int qcom_pas_start(struct rproc *rproc)
+{
+	struct pm_qos_request awake = {};
+	int ret;
+
+	/*
+	 * Nexus 5: with a CPU in power collapse (secure call TERMINATE_PC) while
+	 * the secure world starts the ADSP, that CPU can come back at a wrong
+	 * address. Keep all CPUs in plain WFI until the ADSP has reported.
+	 */
+	cpu_latency_qos_add_request(&awake, 0);
+	ret = __qcom_pas_start(rproc);
+	cpu_latency_qos_remove_request(&awake);
 
 	return ret;
 }
