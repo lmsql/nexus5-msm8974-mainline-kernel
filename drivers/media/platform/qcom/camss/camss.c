@@ -5719,6 +5719,19 @@ static void camss_remove(struct platform_device *pdev)
 	camss_genpd_cleanup(camss);
 }
 
+/*
+ * Without a vote the multimedia bus follows whoever else happens to ask: it
+ * was seen at 19.2 MHz between the jobs of the GPU, and pictures of the pixel
+ * path came late or got lost. Same amount as the post processor (cpp) asks for.
+ */
+static const struct resources_icc icc_res_8974[] = {
+	{
+		.name = "vfe-mem",
+		.icc_bw_tbl.avg = 1500000,
+		.icc_bw_tbl.peak = 4000000,
+	},
+};
+
 static const struct camss_resources msm8974_resources = {
 	.version = CAMSS_8x74,
 	.csiphy_res = csiphy_res_8974,
@@ -5728,6 +5741,8 @@ static const struct camss_resources msm8974_resources = {
 	.csiphy_num = ARRAY_SIZE(csiphy_res_8974),
 	.csid_num = ARRAY_SIZE(csid_res_8974),
 	.vfe_num = ARRAY_SIZE(vfe_res_8974),
+	.icc_res = icc_res_8974,
+	.icc_path_num = ARRAY_SIZE(icc_res_8974),
 };
 
 static const struct camss_resources msm8916_resources = {

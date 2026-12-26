@@ -2250,6 +2250,8 @@
 					  "vfe0",
 					  "vfe1";
 			iommus = <&vfe_iommu 0>, <&vfe_iommu 1>;
+			interconnects = <&mmssnoc MNOC_MAS_VFE &bimc BIMC_SLV_EBI_CH0>;
+			interconnect-names = "vfe-mem";
 			power-domains = <&mmcc CAMSS_VFE_GDSC>;
 			clocks = <&mmcc CAMSS_TOP_AHB_CLK>,
 				 <&mmcc CAMSS_ISPIF_AHB_CLK>,
