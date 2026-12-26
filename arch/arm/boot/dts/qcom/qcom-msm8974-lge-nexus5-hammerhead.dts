@@ -630,9 +630,13 @@
 	regulators-0 {
 		compatible = "qcom,rpm-pm8841-regulators";
 
-		/* VDD_MEM: hold the boot value, nothing else here votes for it */
+		/*
+		 * VDD_MEM: n5-cpufreq asks for 950 mV up to 1036.8 MHz and 1050 mV above, as Google's kernel does
+		 * (acpuclock-8974 l2_freq_tbl_v2); the modem loader asks for 1050 mV while it starts the modem.
+		 * With a minimum of 1050 mV here the lower step never reached the regulator.
+		 */
 		pm8841_s1: s1 {
-			regulator-min-microvolt = <1050000>;
+			regulator-min-microvolt = <950000>;
 			regulator-max-microvolt = <1050000>;
 			regulator-always-on;
 			qcom,sleep-microvolt = <675000>;	/* as Google's kernel, while all cores sleep */
