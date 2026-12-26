@@ -643,6 +643,24 @@ static struct msm_gpu *a3xx_gpu_init(struct drm_device *dev)
 	if (ret)
 		goto fail;
 
+	ocmem_icc_path = devm_of_icc_get(&pdev->dev, "ocmem");
+	if (IS_ERR(ocmem_icc_path)) {
+		ret = PTR_ERR(ocmem_icc_path);
+		/* allow -ENODATA, ocmem icc is optional */
+		if (ret != -ENODATA)
+			goto fail;
+		ocmem_icc_path = NULL;
+	}
+
+	/*
+	 * The core clock of the OCMEM is the bus clock of the OCMEM NoC and runs
+	 * only while somebody votes for bandwidth. Without it the controller reads
+	 * as zero and the secure world refuses the lock (-EIO), so vote first.
+	 */
+	ret = icc_set_bw(ocmem_icc_path, 0, MBps_to_icc(7600));
+	if (ret)
+		goto fail;
+
 	/* if needed, allocate gmem: */
 	if (adreno_is_a330(adreno_gpu) || adreno_is_a305b(adreno_gpu)) {
 		ret = adreno_gpu_ocmem_init(&adreno_gpu->base.pdev->dev,
@@ -657,23 +675,12 @@ static struct msm_gpu *a3xx_gpu_init(struct drm_device *dev)
 		goto fail;
 	}
 
-	ocmem_icc_path = devm_of_icc_get(&pdev->dev, "ocmem");
-	if (IS_ERR(ocmem_icc_path)) {
-		ret = PTR_ERR(ocmem_icc_path);
-		/* allow -ENODATA, ocmem icc is optional */
-		if (ret != -ENODATA)
-			goto fail;
-		ocmem_icc_path = NULL;
-	}
-
-
 	/*
 	 * Set the ICC path to maximum speed for now by multiplying the fastest
 	 * frequency by the bus width (8). We'll want to scale this later on to
 	 * improve battery life.
 	 */
 	icc_set_bw(icc_path, 0, MBps_to_icc(6400));	/* until the first n5_pm_suspend */
-	icc_set_bw(ocmem_icc_path, 0, MBps_to_icc(7600));
 	n5_ocmem_path = ocmem_icc_path;
 	n5_gfx_path = icc_path;
 
