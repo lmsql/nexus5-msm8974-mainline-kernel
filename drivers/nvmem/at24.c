@@ -20,7 +20,7 @@
 #include <linux/pm_runtime.h>
 #include <linux/property.h>
 #include <linux/regmap.h>
-#include <linux/regulator/consumer.h>
+#include <media/n5-cam-power.h>
 #include <linux/slab.h>
 
 /* Address pointer is 16 bit. */
@@ -82,7 +82,6 @@ struct at24_data {
 	u8 flags;
 
 	struct nvmem_device *nvmem;
-	struct regulator *vcc_reg;
 	void (*read_post)(unsigned int off, char *buf, size_t count);
 
 	/*
@@ -698,10 +697,6 @@ static int at24_probe(struct i2c_client *client)
 	at24->offset_adj = at24_get_offset_adj(flags, byte_len);
 	at24->client_regmaps[0] = regmap;
 
-	at24->vcc_reg = devm_regulator_get(dev, "vcc");
-	if (IS_ERR(at24->vcc_reg))
-		return PTR_ERR(at24->vcc_reg);
-
 	writable = !(flags & AT24_FLAG_READONLY);
 	if (writable) {
 		at24->write_max = min_t(unsigned int,
@@ -753,7 +748,7 @@ static int at24_probe(struct i2c_client *client)
 
 	full_power = acpi_dev_state_d0(&client->dev);
 	if (full_power) {
-		err = regulator_enable(at24->vcc_reg);
+		err = n5_cam_power_get(dev);
 		if (err)
 			return dev_err_probe(dev, err, "Failed to enable vcc regulator\n");
 
@@ -771,7 +766,7 @@ static int at24_probe(struct i2c_client *client)
 		if (err) {
 			pm_runtime_disable(dev);
 			if (!pm_runtime_status_suspended(dev))
-				regulator_disable(at24->vcc_reg);
+				n5_cam_power_put(dev);
 			return -ENODEV;
 		}
 	}
@@ -780,7 +775,7 @@ static int at24_probe(struct i2c_client *client)
 	if (IS_ERR(at24->nvmem)) {
 		pm_runtime_disable(dev);
 		if (!pm_runtime_status_suspended(dev))
-			regulator_disable(at24->vcc_reg);
+			n5_cam_power_put(dev);
 		return dev_err_probe(dev, PTR_ERR(at24->nvmem),
 				     "failed to register nvmem\n");
 	}
@@ -803,30 +798,24 @@ static int at24_probe(struct i2c_client *client)
 
 static void at24_remove(struct i2c_client *client)
 {
-	struct at24_data *at24 = i2c_get_clientdata(client);
 
 	pm_runtime_disable(&client->dev);
 	if (acpi_dev_state_d0(&client->dev)) {
 		if (!pm_runtime_status_suspended(&client->dev))
-			regulator_disable(at24->vcc_reg);
+			n5_cam_power_put(&client->dev);
 		pm_runtime_set_suspended(&client->dev);
 	}
 }
 
 static int __maybe_unused at24_suspend(struct device *dev)
 {
-	struct i2c_client *client = to_i2c_client(dev);
-	struct at24_data *at24 = i2c_get_clientdata(client);
-
-	return regulator_disable(at24->vcc_reg);
+	n5_cam_power_put(dev);
+	return 0;
 }
 
 static int __maybe_unused at24_resume(struct device *dev)
 {
-	struct i2c_client *client = to_i2c_client(dev);
-	struct at24_data *at24 = i2c_get_clientdata(client);
-
-	return regulator_enable(at24->vcc_reg);
+	return n5_cam_power_get(dev);
 }
 
 static const struct dev_pm_ops at24_pm_ops = {

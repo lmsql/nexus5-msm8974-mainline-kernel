@@ -6,7 +6,7 @@
 #include <linux/i2c.h>
 #include <linux/module.h>
 #include <linux/pm_runtime.h>
-#include <linux/regulator/consumer.h>
+#include <media/n5-cam-power.h>
 #include <media/v4l2-ctrls.h>
 #include <media/v4l2-device.h>
 #include <media/v4l2-event.h>
@@ -38,7 +38,6 @@ struct dw9714_device {
 	struct v4l2_ctrl_handler ctrls_vcm;
 	struct v4l2_subdev sd;
 	u16 current_val;
-	struct regulator *vcc;
 	struct gpio_desc *powerdown_gpio;
 };
 
@@ -148,8 +147,8 @@ static int dw9714_power_up(struct dw9714_device *dw9714_dev)
 {
 	int ret;
 
-	dw9714_was_on = regulator_is_enabled(dw9714_dev->vcc) > 0;
-	ret = regulator_enable(dw9714_dev->vcc);
+	dw9714_was_on = n5_cam_power_is_on();
+	ret = n5_cam_power_get(dw9714_dev->sd.dev);
 	if (ret)
 		return ret;
 
@@ -164,7 +163,8 @@ static int dw9714_power_down(struct dw9714_device *dw9714_dev)
 {
 	gpiod_set_value_cansleep(dw9714_dev->powerdown_gpio, 1);
 
-	return regulator_disable(dw9714_dev->vcc);
+	n5_cam_power_put(dw9714_dev->sd.dev);
+	return 0;
 }
 
 static int dw9714_probe(struct i2c_client *client)
@@ -176,10 +176,6 @@ static int dw9714_probe(struct i2c_client *client)
 				  GFP_KERNEL);
 	if (!dw9714_dev)
 		return -ENOMEM;
-
-	dw9714_dev->vcc = devm_regulator_get(&client->dev, "vcc");
-	if (IS_ERR(dw9714_dev->vcc))
-		return PTR_ERR(dw9714_dev->vcc);
 
 	dw9714_dev->powerdown_gpio = devm_gpiod_get_optional(&client->dev,
 							     "powerdown",

@@ -25,8 +25,7 @@
 #include <linux/pm_runtime.h>
 #include <linux/regmap.h>
 #include <linux/regulator/consumer.h>
-#include <linux/regulator/driver.h>
-#include <linux/regulator/machine.h>
+#include <media/n5-cam-power.h>
 #include <media/v4l2-ctrls.h>
 #include <media/v4l2-device.h>
 #include <media/v4l2-fwnode.h>
@@ -130,7 +129,6 @@ struct imx179 {
 	struct regmap *regmap;
 	struct v4l2_subdev sd;
 	struct media_pad pad;
-	struct regulator *power;
 	bool powered;
 	struct v4l2_ctrl_handler ctrls;
 	struct v4l2_ctrl *exposure;
@@ -406,12 +404,13 @@ static int imx179_s_power(struct v4l2_subdev *sd, int on)
 	if (imx179->powered == on)
 		return 0;
 
-	if (on)
-		ret = regulator_enable(imx179->power);
-	else
-		ret = regulator_disable(imx179->power);
-	if (ret)
-		return ret;
+	if (on) {
+		ret = n5_cam_power_get(imx179->dev);
+		if (ret)
+			return ret;
+	} else {
+		n5_cam_power_put(imx179->dev);
+	}
 
 	imx179->powered = on;
 	return 0;
@@ -496,11 +495,6 @@ static int imx179_probe(struct i2c_client *client)
 	if (IS_ERR(imx179->regmap))
 		return dev_err_probe(&client->dev, PTR_ERR(imx179->regmap),
 				     "failed to init regmap\n");
-
-	imx179->power = devm_regulator_get(&client->dev, "power");
-	if (IS_ERR(imx179->power))
-		return dev_err_probe(&client->dev, PTR_ERR(imx179->power),
-				     "failed to get power regulator\n");
 
 	ret = imx179_s_power(&imx179->sd, 1);
 	if (ret)
@@ -589,13 +583,7 @@ static void imx179_remove(struct i2c_client *client)
 	imx179_s_power(&imx179->sd, 0);
 }
 
-/*
- * The module EEPROM sits on the same CCI bus and camera rails as the
- * sensor.  Expose the module power sequence as a regulator so the
- * sensor and EEPROM can both consume it as a normal supply: the EEPROM
- * powers the module on around its I2C reads, and the regulator core
- * refcounts that against the sensor's streaming power state.
- */
+/* The power of the whole camera module: sensor, lens driver, EEPROM and stabiliser, see n5-cam-power.h */
 struct imx179_power {
 	struct device *dev;
 	struct clk *mclk;
@@ -608,9 +596,12 @@ struct imx179_power {
 	struct regulator *dvdd;
 	struct regulator *avdd;
 	struct regulator *dovdd;
-	struct mutex lock;
+	int users;
 	bool on;
 };
+
+static DEFINE_MUTEX(cam_power_lock);
+static struct imx179_power *cam_power;
 
 static int imx179_power_hw_on(struct imx179_power *pwr)
 {
@@ -691,74 +682,51 @@ static void imx179_power_hw_off(struct imx179_power *pwr)
 	pwr->on = false;
 }
 
-static int imx179_camreg_enable(struct regulator_dev *rdev)
+int n5_cam_power_get(struct device *dev)
 {
-	struct imx179_power *pwr = rdev_get_drvdata(rdev);
 	int ret = 0;
 
-	mutex_lock(&pwr->lock);
-	if (!pwr->on)
-		ret = imx179_power_hw_on(pwr);
-	mutex_unlock(&pwr->lock);
+	mutex_lock(&cam_power_lock);
+	if (!cam_power)
+		ret = -EPROBE_DEFER;
+	else if (!cam_power->on)
+		ret = imx179_power_hw_on(cam_power);
+	if (!ret)
+		cam_power->users++;
+	mutex_unlock(&cam_power_lock);
 	return ret;
 }
+EXPORT_SYMBOL_GPL(n5_cam_power_get);
 
-static int imx179_camreg_disable(struct regulator_dev *rdev)
+void n5_cam_power_put(struct device *dev)
 {
-	struct imx179_power *pwr = rdev_get_drvdata(rdev);
-
-	mutex_lock(&pwr->lock);
-	if (pwr->on)
-		imx179_power_hw_off(pwr);
-	mutex_unlock(&pwr->lock);
-	return 0;
+	mutex_lock(&cam_power_lock);
+	if (cam_power && !WARN_ON(!cam_power->users) && !--cam_power->users && cam_power->on)
+		imx179_power_hw_off(cam_power);
+	mutex_unlock(&cam_power_lock);
 }
+EXPORT_SYMBOL_GPL(n5_cam_power_put);
 
-static int imx179_camreg_is_enabled(struct regulator_dev *rdev)
+bool n5_cam_power_is_on(void)
 {
-	struct imx179_power *pwr = rdev_get_drvdata(rdev);
-	int on;
+	bool on;
 
-	mutex_lock(&pwr->lock);
-	on = pwr->on;
-	mutex_unlock(&pwr->lock);
+	mutex_lock(&cam_power_lock);
+	on = cam_power && cam_power->on;
+	mutex_unlock(&cam_power_lock);
 	return on;
 }
-
-static const struct regulator_ops imx179_camreg_ops = {
-	.enable = imx179_camreg_enable,
-	.disable = imx179_camreg_disable,
-	.is_enabled = imx179_camreg_is_enabled,
-};
-
-static const struct regulator_desc imx179_camreg_desc = {
-	.name = "imx179-cam-power",
-	.type = REGULATOR_VOLTAGE,
-	.owner = THIS_MODULE,
-	.ops = &imx179_camreg_ops,
-	.n_voltages = 1,
-	.fixed_uV = 2850000,
-};
-
-static const struct regulator_init_data imx179_camreg_init_data = {
-	.constraints = {
-		.name = "imx179-cam-power",
-		.valid_ops_mask = REGULATOR_CHANGE_STATUS,
-	},
-};
+EXPORT_SYMBOL_GPL(n5_cam_power_is_on);
 
 static int imx179_power_probe(struct platform_device *pdev)
 {
 	struct device *dev = &pdev->dev;
 	struct imx179_power *pwr;
-	struct regulator_config cfg = {};
-	int ret;
 
 	pwr = devm_kzalloc(dev, sizeof(*pwr), GFP_KERNEL);
 	if (!pwr)
 		return -ENOMEM;
 	pwr->dev = dev;
-	mutex_init(&pwr->lock);
 
 	pwr->mclk = devm_clk_get(dev, "mclk");
 	if (IS_ERR(pwr->mclk))
@@ -811,18 +779,10 @@ static int imx179_power_probe(struct platform_device *pdev)
 		return dev_err_probe(dev, PTR_ERR(pwr->dovdd),
 				     "failed to get dovdd regulator\n");
 
-	cfg.dev = dev;
-	cfg.of_node = dev->of_node;
-	cfg.driver_data = pwr;
-	cfg.init_data = &imx179_camreg_init_data;
-	ret = PTR_ERR_OR_ZERO(devm_regulator_register(dev,
-						      &imx179_camreg_desc,
-						      &cfg));
-	if (ret)
-		return dev_err_probe(dev, ret,
-				     "failed to register camera power\n");
-
 	platform_set_drvdata(pdev, pwr);
+	mutex_lock(&cam_power_lock);
+	cam_power = pwr;
+	mutex_unlock(&cam_power_lock);
 	return 0;
 }
 
@@ -830,10 +790,11 @@ static void imx179_power_remove(struct platform_device *pdev)
 {
 	struct imx179_power *pwr = platform_get_drvdata(pdev);
 
-	mutex_lock(&pwr->lock);
+	mutex_lock(&cam_power_lock);
 	if (pwr->on)
 		imx179_power_hw_off(pwr);
-	mutex_unlock(&pwr->lock);
+	cam_power = NULL;
+	mutex_unlock(&cam_power_lock);
 }
 
 static const struct of_device_id imx179_power_of_match[] = {
