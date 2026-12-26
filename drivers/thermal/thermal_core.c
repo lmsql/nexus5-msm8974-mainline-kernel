@@ -252,7 +252,7 @@ static void thermal_zone_broken_disable(struct thermal_zone_device *tz)
 static void thermal_zone_device_set_polling(struct thermal_zone_device *tz,
 					    unsigned long delay)
 {
-	if (delay > HZ)
+	if (delay >= HZ)
 		delay = round_jiffies_relative(delay);
 
 	mod_delayed_work(thermal_wq, &tz->poll_queue, delay);
