@@ -293,7 +293,7 @@ static int video_start_streaming(struct vb2_queue *q, unsigned int count)
 	struct video_device *vdev = &video->vdev;
 	struct media_entity *entity;
 	struct media_pad *pad;
-	struct v4l2_subdev *subdev;
+	struct v4l2_subdev *subdev, *failed = NULL;
 	int ret;
 
 	ret = video_device_pipeline_alloc_start(vdev);
@@ -320,11 +320,38 @@ static int video_start_streaming(struct vb2_queue *q, unsigned int count)
 		subdev = media_entity_to_v4l2_subdev(entity);
 
 		ret = video_s_stream(subdev, 1);
-		if (ret < 0 && ret != -ENOIOCTLCMD)
-			goto error;
+		if (ret < 0 && ret != -ENOIOCTLCMD) {
+			failed = subdev;
+			goto unwind;
+		}
 	}
 
 	return 0;
+
+unwind:
+	/*
+	 * Stop what runs already, from the video node up to the one that
+	 * failed. Without this the shared parts (CSID, ISPIF) stay counted as
+	 * running, are not set up by the next start, and no camera delivers a
+	 * picture until the next boot.
+	 */
+	entity = &vdev->entity;
+	while (1) {
+		pad = &entity->pads[0];
+		if (!(pad->flags & MEDIA_PAD_FL_SINK))
+			break;
+
+		pad = media_pad_remote_pad_first(pad);
+		if (!pad || !is_media_entity_v4l2_subdev(pad->entity))
+			break;
+
+		entity = pad->entity;
+		subdev = media_entity_to_v4l2_subdev(entity);
+		if (subdev == failed)
+			break;
+
+		video_s_stream(subdev, 0);
+	}
 
 error:
 	video_device_pipeline_stop(vdev);
