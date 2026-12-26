@@ -1933,7 +1933,8 @@ static struct clk_branch gcc_mmss_noc_cfg_ahb_clk = {
 			},
 			.num_parents = 1,
 			.ops = &clk_branch2_ops,
-			.flags = CLK_IGNORE_UNUSED,
+			/* the RPM reaches the NoC registers through it; the stock kernel keeps it on for good */
+			.flags = CLK_IS_CRITICAL,
 		},
 	},
 };
@@ -1950,6 +1951,8 @@ static struct clk_branch gcc_ocmem_noc_cfg_ahb_clk = {
 			},
 			.num_parents = 1,
 			.ops = &clk_branch2_ops,
+			/* the RPM reaches the NoC registers through it; the stock kernel keeps it on for good */
+			.flags = CLK_IS_CRITICAL,
 		},
 	},
 };
