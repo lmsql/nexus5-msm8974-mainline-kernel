@@ -1395,6 +1395,20 @@ void venus_helper_release_buf_ref(struct venus_inst *inst, unsigned int idx)
 }
 EXPORT_SYMBOL_GPL(venus_helper_release_buf_ref);
 
+u32 venus_helper_held_bufs(struct venus_inst *inst)
+{
+	struct venus_buffer *buf;
+	u32 held = 0;
+
+	list_for_each_entry(buf, &inst->registeredbufs, reg_list)
+		if (buf->flags & HFI_BUFFERFLAG_READONLY &&
+		    buf->vb.vb2_buf.index < 32)
+			held |= BIT(buf->vb.vb2_buf.index);
+
+	return held;
+}
+EXPORT_SYMBOL_GPL(venus_helper_held_bufs);
+
 void venus_helper_acquire_buf_ref(struct vb2_v4l2_buffer *vbuf)
 {
 	struct venus_buffer *buf = to_venus_buffer(vbuf);

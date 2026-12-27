@@ -49,6 +49,10 @@ int venus_helper_set_bufsize(struct venus_inst *inst, u32 bufsize, u32 buftype);
 int venus_helper_set_multistream(struct venus_inst *inst, bool out_en,
 				 bool out2_en);
 unsigned int venus_helper_get_opb_size(struct venus_inst *inst);
+/* private control of the decoder: see vdec_ctrls.c */
+#define V4L2_CID_VENUS_HELD_BUFFERS	(V4L2_CID_USER_BASE + 0x1fe0)
+
+u32 venus_helper_held_bufs(struct venus_inst *inst);
 void venus_helper_acquire_buf_ref(struct vb2_v4l2_buffer *vbuf);
 void venus_helper_release_buf_ref(struct venus_inst *inst, unsigned int idx);
 void venus_helper_init_instance(struct venus_inst *inst);

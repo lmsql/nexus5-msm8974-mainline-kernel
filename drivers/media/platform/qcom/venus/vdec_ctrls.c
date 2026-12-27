@@ -65,6 +65,9 @@ static int vdec_op_g_volatile_ctrl(struct v4l2_ctrl *ctrl)
 			ctr->profile = profile;
 		ctrl->val = ctr->profile;
 		break;
+	case V4L2_CID_VENUS_HELD_BUFFERS:
+		ctrl->val = venus_helper_held_bufs(inst);
+		break;
 	case V4L2_CID_MPEG_VIDEO_H264_LEVEL:
 	case V4L2_CID_MPEG_VIDEO_MPEG4_LEVEL:
 	case V4L2_CID_MPEG_VIDEO_VP9_LEVEL:
@@ -93,12 +96,26 @@ static const struct v4l2_ctrl_ops vdec_ctrl_ops = {
 	.g_volatile_ctrl = vdec_op_g_volatile_ctrl,
 };
 
+/*
+ * One bit for each capture buffer that the firmware still reads as a
+ * reference. Queueing the same memory again is safe, the driver waits. Other
+ * memory in its place is not: vb2 unmaps the old one under the firmware.
+ */
+static const struct v4l2_ctrl_config vdec_held_buffers = {
+	.ops = &vdec_ctrl_ops,
+	.id = V4L2_CID_VENUS_HELD_BUFFERS,
+	.name = "Capture Buffers Held",
+	.type = V4L2_CTRL_TYPE_BITMASK,
+	.max = 0xffffffff,
+	.flags = V4L2_CTRL_FLAG_VOLATILE | V4L2_CTRL_FLAG_READ_ONLY,
+};
+
 int vdec_ctrl_init(struct venus_inst *inst)
 {
 	struct v4l2_ctrl *ctrl;
 	int ret;
 
-	ret = v4l2_ctrl_handler_init(&inst->ctrl_handler, 12);
+	ret = v4l2_ctrl_handler_init(&inst->ctrl_handler, 13);
 	if (ret)
 		return ret;
 
@@ -178,6 +195,8 @@ int vdec_ctrl_init(struct venus_inst *inst)
 	v4l2_ctrl_new_std(&inst->ctrl_handler, &vdec_ctrl_ops,
 			  V4L2_CID_MPEG_VIDEO_DEC_CONCEAL_COLOR, 0,
 			  0xffffffffffffLL, 1, 0x8000800010LL);
+
+	v4l2_ctrl_new_custom(&inst->ctrl_handler, &vdec_held_buffers, NULL);
 
 	ret = inst->ctrl_handler.error;
 	if (ret) {
