@@ -310,7 +310,9 @@ static bool brcmf_p2p_is_gas_action(void *frame, u32 frame_len)
 	if (frame_len < sizeof(*sd_act_frm))
 		return false;
 
-	if (sd_act_frm->category != P2PSD_ACTION_CATEGORY)
+	/* with management frame protection the same frames use category 9 */
+	if (sd_act_frm->category != P2PSD_ACTION_CATEGORY &&
+	    sd_act_frm->category != WLAN_CATEGORY_PROTECTED_DUAL_OF_ACTION)
 		return false;
 
 	if (sd_act_frm->action == P2PSD_ACTION_ID_GAS_IREQ ||
