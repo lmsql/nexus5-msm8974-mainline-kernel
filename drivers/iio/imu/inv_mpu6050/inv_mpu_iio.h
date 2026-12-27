@@ -204,6 +204,14 @@ struct inv_mpu6050_state {
 	struct regmap *map;
 	int irq;
 	u8 irq_mask;
+	/* n5: registers are gone after a real power-off of a rail */
+	u8 n5_pin_cfg;
+	bool n5_lost;
+	bool n5_ready;
+	bool n5_on;
+	struct mutex n5_lock;
+	struct notifier_block n5_vdd_nb;
+	struct notifier_block n5_vddio_nb;
 	unsigned skip_samples;
 	struct inv_sensors_timestamp timestamp;
 	struct regulator *vdd_supply;
@@ -511,6 +519,7 @@ int inv_mpu_acpi_create_mux_client(struct i2c_client *client);
 void inv_mpu_acpi_delete_mux_client(struct i2c_client *client);
 int inv_mpu_core_probe(struct regmap *regmap, int irq, const char *name,
 		int (*inv_mpu_bus_setup)(struct iio_dev *), int chip_type);
+int n5_inv_mpu_restore(struct inv_mpu6050_state *st);
 extern const struct dev_pm_ops inv_mpu_pmops;
 
 #endif

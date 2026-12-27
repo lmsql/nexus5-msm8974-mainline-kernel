@@ -19,7 +19,10 @@ static const struct regmap_config inv_mpu_regmap_config = {
 
 static int inv_mpu6050_select_bypass(struct i2c_mux_core *muxc, u32 chan_id)
 {
-	return 0;
+	struct iio_dev *indio_dev = i2c_mux_priv(muxc);
+
+	/* n5: the compass and the pressure chip sit behind this chip, also while it sleeps */
+	return n5_inv_mpu_restore(iio_priv(indio_dev));
 }
 
 static bool inv_mpu_i2c_aux_bus(struct device *dev)
@@ -84,6 +87,7 @@ static int inv_mpu_i2c_aux_setup(struct iio_dev *indio_dev)
 				   st->irq_mask | INV_MPU6050_BIT_BYPASS_EN);
 		if (ret)
 			return ret;
+		st->n5_pin_cfg = st->irq_mask | INV_MPU6050_BIT_BYPASS_EN;
 	}
 
 	return 0;

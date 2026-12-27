@@ -1890,17 +1890,105 @@ error_power_off:
 	return result;
 }
 
+/*
+ * n5: when every user of L17 and LVS1 has let go, the chip loses its registers. The way to the compass and the
+ * pressure chip (bypass) then stayed closed until the next boot. A real power-off is noted here, and the registers
+ * are written again before the next use, by the chip itself or by what is behind it.
+ */
+static int n5_vdd_event(struct notifier_block *nb, unsigned long event, void *data)
+{
+	if (event & REGULATOR_EVENT_DISABLE)
+		WRITE_ONCE(container_of(nb, struct inv_mpu6050_state, n5_vdd_nb)->n5_lost, true);
+	return NOTIFY_OK;
+}
+
+static int n5_vddio_event(struct notifier_block *nb, unsigned long event, void *data)
+{
+	if (event & REGULATOR_EVENT_DISABLE)
+		WRITE_ONCE(container_of(nb, struct inv_mpu6050_state, n5_vddio_nb)->n5_lost, true);
+	return NOTIFY_OK;
+}
+
+int n5_inv_mpu_restore(struct inv_mpu6050_state *st)
+{
+	unsigned int id = 0;
+	int ret, i;
+
+	if (!READ_ONCE(st->n5_ready))
+		return 0;
+
+	/* taken also when nothing is lost: another user may be in the middle of the restore */
+	guard(mutex)(&st->n5_lock);
+	if (!READ_ONCE(st->n5_lost))
+		return 0;
+	WRITE_ONCE(st->n5_lost, false);
+
+	/* 11 ms typical, 100 ms at most from power to the first register access */
+	for (i = 0; i < 24; i++) {
+		ret = regmap_read(st->map, INV_MPU6050_REG_WHOAMI, &id);
+		if (!ret && id == st->hw->whoami)
+			break;
+		usleep_range(5000, 6000);
+	}
+	if (!ret && id != st->hw->whoami)
+		ret = -ENODEV;
+	if (!ret)
+		ret = inv_mpu6050_set_gyro_fsr(st, st->chip_config.fsr);
+	if (!ret)
+		ret = inv_mpu6050_set_lpf_regs(st, st->chip_config.lpf);
+	if (!ret)
+		ret = regmap_write(st->map, st->reg->sample_rate_div, st->chip_config.divider);
+	if (!ret)
+		ret = regmap_write(st->map, st->reg->accl_config,
+				   st->chip_config.accl_fs << INV_MPU6050_ACCL_CONFIG_FSR_SHIFT);
+	if (!ret && st->chip_config.wom_en)
+		ret = inv_mpu6050_set_wom_threshold(st, st->chip_config.roc_threshold,
+						    INV_MPU6050_FREQ_DIVIDER(st));
+	if (!ret)
+		ret = regmap_write(st->map, st->reg->int_pin_cfg, st->n5_pin_cfg);
+	/* the parts are switched on by whoever needs them; asleep if only the way through is wanted */
+	if (!ret)
+		ret = regmap_write(st->map, st->reg->pwr_mgmt_2,
+				   INV_MPU6050_BIT_PWR_ACCL_STBY | INV_MPU6050_BIT_PWR_GYRO_STBY);
+	if (!ret && !st->n5_on)
+		ret = regmap_write(st->map, st->reg->pwr_mgmt_1, INV_MPU6050_BIT_SLEEP | st->chip_config.clk);
+	if (ret) {
+		WRITE_ONCE(st->n5_lost, true);
+		dev_err_ratelimited(regmap_get_device(st->map), "registers not restored: %d\n", ret);
+	}
+	return ret;
+}
+EXPORT_SYMBOL_NS_GPL(n5_inv_mpu_restore, "IIO_MPU6050");
+
+static void n5_set_on(struct inv_mpu6050_state *st, bool on)
+{
+	guard(mutex)(&st->n5_lock);
+	st->n5_on = on;
+}
+
 static int inv_mpu_core_enable_regulator_vddio(struct inv_mpu6050_state *st)
 {
 	int result;
 
+	/* n5: L17 is shared with the touch screen, which lets go of it when the screen is off */
+	result = regulator_enable(st->vdd_supply);
+	if (result)
+		return result;
 	result = regulator_enable(st->vddio_supply);
 	if (result) {
+		regulator_disable(st->vdd_supply);
 		dev_err(regmap_get_device(st->map),
 			"Failed to enable vddio regulator: %d\n", result);
 	} else {
 		/* Give the device a little bit of time to start up. */
 		usleep_range(3000, 5000);
+		n5_set_on(st, true);
+		result = n5_inv_mpu_restore(st);
+		if (result) {
+			n5_set_on(st, false);
+			regulator_disable(st->vddio_supply);
+			regulator_disable(st->vdd_supply);
+		}
 	}
 
 	return result;
@@ -1910,6 +1998,8 @@ static int inv_mpu_core_disable_regulator_vddio(struct inv_mpu6050_state *st)
 {
 	int result;
 
+	n5_set_on(st, false);
+	regulator_disable(st->vdd_supply);
 	result = regulator_disable(st->vddio_supply);
 	if (result)
 		dev_err(regmap_get_device(st->map),
@@ -1921,13 +2011,8 @@ static int inv_mpu_core_disable_regulator_vddio(struct inv_mpu6050_state *st)
 static void inv_mpu_core_disable_regulator_action(void *_data)
 {
 	struct inv_mpu6050_state *st = _data;
-	int result;
 
-	result = regulator_disable(st->vdd_supply);
-	if (result)
-		dev_err(regmap_get_device(st->map),
-			"Failed to disable vdd regulator: %d\n", result);
-
+	/* n5: L17 too */
 	inv_mpu_core_disable_regulator_vddio(st);
 }
 
@@ -2022,18 +2107,20 @@ int inv_mpu_core_probe(struct regmap *regmap, int irq, const char *name,
 		return dev_err_probe(dev, PTR_ERR(st->vddio_supply),
 				     "Failed to get vddio regulator\n");
 
-	result = regulator_enable(st->vdd_supply);
-	if (result) {
-		dev_err(dev, "Failed to enable vdd regulator: %d\n", result);
+	mutex_init(&st->n5_lock);
+	st->n5_pin_cfg = st->irq_mask;
+	st->n5_vdd_nb.notifier_call = n5_vdd_event;
+	st->n5_vddio_nb.notifier_call = n5_vddio_event;
+	result = devm_regulator_register_notifier(st->vdd_supply, &st->n5_vdd_nb);
+	if (!result)
+		result = devm_regulator_register_notifier(st->vddio_supply, &st->n5_vddio_nb);
+	if (result)
 		return result;
-	}
-	msleep(INV_MPU6050_POWER_UP_TIME);
 
 	result = inv_mpu_core_enable_regulator_vddio(st);
-	if (result) {
-		regulator_disable(st->vdd_supply);
+	if (result)
 		return result;
-	}
+	msleep(INV_MPU6050_POWER_UP_TIME);
 
 	result = devm_add_action_or_reset(dev, inv_mpu_core_disable_regulator_action,
 				 st);
@@ -2072,6 +2159,10 @@ int inv_mpu_core_probe(struct regmap *regmap, int irq, const char *name,
 		if (result)
 			goto error_power_off;
 	}
+
+	/* n5: from here on a real power-off is repaired */
+	WRITE_ONCE(st->n5_lost, false);
+	WRITE_ONCE(st->n5_ready, true);
 
 	/* chip init is done, turning on runtime power management */
 	result = pm_runtime_set_active(dev);
