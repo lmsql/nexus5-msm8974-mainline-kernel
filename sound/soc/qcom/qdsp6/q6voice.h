@@ -30,6 +30,9 @@ bool q6voice_recording(struct q6voice *v, enum q6voice_path_type path);
 int q6voice_set_handset_cal(struct q6voice *v, enum q6voice_path_type path,
 			    bool on);
 bool q6voice_get_handset_cal(struct q6voice *v, enum q6voice_path_type path);
+int q6voice_set_tx_mute(struct q6voice *v, enum q6voice_path_type path,
+			bool mute);
+bool q6voice_get_tx_mute(struct q6voice *v, enum q6voice_path_type path);
 u32 q6voice_get_topology(struct q6voice *v, enum q6voice_path_type path,
 			 bool capture);
 void q6voice_set_topology(struct q6voice *v, enum q6voice_path_type path,

@@ -95,10 +95,13 @@ struct q6voice_path {
 	/* Serialize access to voice path session */
 	struct mutex lock;
 	struct q6voice_path_runtime *runtime;
-	/* our control session on the stream of the modem: in-call recording and calibration */
+	/* our control session on the stream of the modem: recording, calibration, mute */
 	struct q6voice_session *cvs;
 	bool recording;
 	bool cvs_calibrated;
+	/* the microphone is to be muted; the stream is told so while a path runs */
+	bool mute_wanted;
+	bool cvs_muted;
 	/* calibration of a call at the ear, kept once loaded */
 	struct q6voice_cal *cal;
 	bool cal_wanted;
@@ -153,10 +156,34 @@ static struct q6voice_session *q6voice_path_get_cvs(struct q6voice_path *p)
 
 static void q6voice_path_put_cvs(struct q6voice_path *p)
 {
-	if (p->cvs && !p->recording && !p->cvs_calibrated) {
+	if (p->cvs && !p->recording && !p->cvs_calibrated && !p->cvs_muted) {
 		q6voice_session_release(p->cvs);
 		p->cvs = NULL;
 	}
+}
+
+/* Bring the stream of the modem to the wanted state. The session stays open while it is muted. */
+static int q6voice_path_mute(struct q6voice_path *p, bool mute)
+{
+	struct q6voice_session *cvs;
+	int ret;
+
+	if (mute == p->cvs_muted)
+		return 0;
+
+	cvs = q6voice_path_get_cvs(p);
+	if (IS_ERR(cvs))
+		return PTR_ERR(cvs);
+
+	ret = q6cvs_mute_tx(cvs, mute);
+	if (ret)
+		dev_err(p->v->dev, "failed to %smute the microphone of the call: %d\n",
+			mute ? "" : "un", ret);
+	else
+		p->cvs_muted = mute;
+	q6voice_path_put_cvs(p);
+
+	return ret;
 }
 
 static int q6voice_cal_load(struct q6voice_path *p)
@@ -335,6 +362,7 @@ static int q6voice_path_start_cal(struct q6voice_path *p, struct q6voice_session
 	ret = q6cvp_set_rx_volume_step(cvp, cal->volume_step);
 	if (ret)
 		goto err_detach;
+	q6voice_path_mute(p, p->mute_wanted);
 	ret = q6mvm_start(mvm, true);
 	if (ret)
 		goto err_stop;
@@ -405,6 +433,7 @@ static int q6voice_path_start(struct q6voice_path *p)
 		goto attach_err;
 	}
 
+	q6voice_path_mute(p, p->mute_wanted);
 	ret = q6mvm_start(mvm, true);
 	if (ret) {
 		dev_err(dev, "failed to start voice: %d\n", ret);
@@ -450,6 +479,7 @@ int q6voice_start(struct q6voice *v, enum q6voice_path_type path, bool capture)
 	ret = q6voice_path_start(p);
 	if (ret) {
 		p->runtime->started &= ~BIT(capture);
+		q6voice_path_mute(p, false);
 		dev_err(v->dev, "failed to start path %d: %d\n", path, ret);
 		goto out;
 	}
@@ -476,6 +506,9 @@ static void q6voice_path_stop(struct q6voice_path *p)
 	ret = q6mvm_attach(mvm, cvp, false);
 	if (ret)
 		dev_err(dev, "failed to detach cvp from mvm: %d\n", ret);
+
+	/* nothing is sent any more: leave the stream of the modem as it was */
+	q6voice_path_mute(p, false);
 
 	if (p->runtime->calibrated) {
 		q6voice_path_stop_cal(p);
@@ -669,6 +702,29 @@ int q6voice_set_handset_cal(struct q6voice *v, enum q6voice_path_type path,
 	return ret;
 }
 EXPORT_SYMBOL_GPL(q6voice_set_handset_cal);
+
+/* Mute the microphone of a call, now or when the next one starts. */
+int q6voice_set_tx_mute(struct q6voice *v, enum q6voice_path_type path,
+			bool mute)
+{
+	struct q6voice_path *p = &v->paths[path];
+	int ret = 0;
+
+	mutex_lock(&p->lock);
+	p->mute_wanted = mute;
+	if (p->runtime && p->runtime->started == 3)
+		ret = q6voice_path_mute(p, mute);
+	mutex_unlock(&p->lock);
+
+	return ret;
+}
+EXPORT_SYMBOL_GPL(q6voice_set_tx_mute);
+
+bool q6voice_get_tx_mute(struct q6voice *v, enum q6voice_path_type path)
+{
+	return v->paths[path].mute_wanted;
+}
+EXPORT_SYMBOL_GPL(q6voice_get_tx_mute);
 
 bool q6voice_get_handset_cal(struct q6voice *v, enum q6voice_path_type path)
 {

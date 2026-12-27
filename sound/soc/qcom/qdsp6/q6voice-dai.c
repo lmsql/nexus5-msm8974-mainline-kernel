@@ -294,7 +294,30 @@ static int q6voice_put_handset(struct snd_kcontrol *kcontrol, struct snd_ctl_ele
 	return ret ? ret : 1;
 }
 
+static int q6voice_get_mute(struct snd_kcontrol *kcontrol, struct snd_ctl_elem_value *ucontrol)
+{
+	struct snd_soc_component *c = snd_kcontrol_chip(kcontrol);
+	struct q6voice *v = snd_soc_component_get_drvdata(c);
+
+	ucontrol->value.integer.value[0] = q6voice_get_tx_mute(v, Q6VOICE_PATH_VOICE);
+	return 0;
+}
+
+static int q6voice_put_mute(struct snd_kcontrol *kcontrol, struct snd_ctl_elem_value *ucontrol)
+{
+	struct snd_soc_component *c = snd_kcontrol_chip(kcontrol);
+	struct q6voice *v = snd_soc_component_get_drvdata(c);
+	bool on = !!ucontrol->value.integer.value[0];
+	bool was = q6voice_get_tx_mute(v, Q6VOICE_PATH_VOICE);
+	int ret;
+
+	/* sent again even if nothing changes: an earlier try may have failed */
+	ret = q6voice_set_tx_mute(v, Q6VOICE_PATH_VOICE, on);
+	return ret ? ret : on != was;
+}
+
 static const struct snd_kcontrol_new q6voice_kcontrols[] = {
+	SOC_SINGLE_BOOL_EXT("CS-Voice TX Mute", 0, q6voice_get_mute, q6voice_put_mute),
 	SOC_SINGLE_BOOL_EXT("CS-Voice Handset Calibration", 0, q6voice_get_handset, q6voice_put_handset),
 	SOC_SINGLE_BOOL_EXT("CS-Voice Record", 0, q6voice_get_record, q6voice_put_record),
 	SOC_SINGLE_EXT("VoiceMMode1 TX Topology", VOICEMMODE1, 1, S32_MAX, 0,
