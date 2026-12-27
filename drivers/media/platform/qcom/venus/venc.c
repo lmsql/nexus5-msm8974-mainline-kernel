@@ -898,6 +898,14 @@ static int venc_set_properties(struct venus_inst *inst)
 			return ret;
 	}
 
+	/*
+	 * The quantizers of MPEG-4 and H.263 end at 31, the H.264 values do not
+	 * fit there: leave the choice to the firmware.
+	 */
+	if (inst->fmt_cap->pixfmt == V4L2_PIX_FMT_MPEG4 ||
+	    inst->fmt_cap->pixfmt == V4L2_PIX_FMT_H263)
+		goto skip_qp;
+
 	ptype = HFI_PROPERTY_PARAM_VENC_SESSION_QP;
 	if (inst->fmt_cap->pixfmt == V4L2_PIX_FMT_HEVC) {
 		quant.qp_i = ctr->hevc_i_qp;
@@ -950,6 +958,7 @@ static int venc_set_properties(struct venus_inst *inst)
 	if (ret)
 		return ret;
 
+skip_qp:
 	ptype = HFI_PROPERTY_PARAM_VENC_LTRMODE;
 	ltr_mode.ltr_count = ctr->ltr_count;
 	ltr_mode.ltr_mode = HFI_LTR_MODE_MANUAL;

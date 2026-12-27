@@ -910,6 +910,11 @@ hfi_id_profile_level(u32 hfi_codec, u32 v4l2_pf, u32 v4l2_lvl, struct hfi_profil
 		pl->profile = find_hfi_id(v4l2_pf, hevc_profiles, ARRAY_SIZE(hevc_profiles));
 		pl->level = find_hfi_id(v4l2_lvl, hevc_levels, ARRAY_SIZE(hevc_levels));
 		break;
+	case HFI_VIDEO_CODEC_H263:
+		/* V4L2 has no controls for it; the highest level allows every size */
+		pl->profile = HFI_H263_PROFILE_BASELINE;
+		pl->level = HFI_H263_LEVEL_70;
+		break;
 	default:
 		break;
 	}
@@ -934,7 +939,7 @@ EXPORT_SYMBOL_GPL(venus_helper_get_profile_level);
 int venus_helper_set_profile_level(struct venus_inst *inst, u32 profile, u32 level)
 {
 	const u32 ptype = HFI_PROPERTY_PARAM_PROFILE_LEVEL_CURRENT;
-	struct hfi_profile_level pl;
+	struct hfi_profile_level pl = {};
 
 	hfi_id_profile_level(inst->hfi_codec, profile, level, &pl);
 
