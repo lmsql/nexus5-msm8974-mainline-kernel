@@ -439,6 +439,9 @@ int inv_mpu6050_switch_engine(struct inv_mpu6050_state *st, bool en,
 	if (!en && (mask & INV_MPU6050_SENSOR_ACCL) && st->chip_config.wom_en &&
 			!(mask & INV_MPU6050_SENSOR_WOM))
 		mask &= ~INV_MPU6050_SENSOR_ACCL;
+	/* n5: the same while the chip counts steps */
+	if (!en && st->n5_steps)
+		mask &= ~INV_MPU6050_SENSOR_ACCL;
 
 	if (mask == 0)
 		return 0;
@@ -801,6 +804,103 @@ error_power_off:
 	return result;
 }
 
+static int inv_mpu6050_set_wom_threshold(struct inv_mpu6050_state *st, u64 value,
+					 unsigned int freq_div);
+
+static int n5_steps_read(struct inv_mpu6050_state *st, int *val)
+{
+	u32 now = 0;
+	int ret = 0;
+
+	guard(mutex)(&st->lock);
+	if (st->n5_steps)
+		ret = n5_dmp_steps(st, &now);
+	*val = st->n5_steps_before + now;
+	return ret ?: IIO_VAL_INT;
+}
+
+/* the chip's sampling for the state in n5_steps */
+static int n5_steps_sampling(struct inv_mpu6050_state *st)
+{
+	int ret = regmap_write(st->map, st->reg->sample_rate_div, n5_chip_divider(st));
+
+	if (!ret)
+		ret = inv_mpu6050_set_lpf_regs(st, n5_chip_lpf(st));
+	if (!ret)
+		ret = inv_mpu6050_set_wom_threshold(st, st->chip_config.roc_threshold, INV_MPU6050_FREQ_DIVIDER(st));
+	return ret;
+}
+
+/* the counter keeps the chip on, so what nobody reads any more is switched off here and not by autosuspend */
+int n5_steps_rest(struct inv_mpu6050_state *st)
+{
+	unsigned int mask = 0;
+
+	if (!st->n5_steps)
+		return 0;
+	if (!st->chip_config.gyro_fifo_enable)
+		mask |= INV_MPU6050_SENSOR_GYRO;
+	if (!st->chip_config.temp_fifo_enable)
+		mask |= INV_MPU6050_SENSOR_TEMP;
+	return inv_mpu6050_switch_engine(st, false, mask);
+}
+
+static int n5_steps_set(struct inv_mpu6050_state *st, bool on)
+{
+	struct device *pdev = regmap_get_device(st->map);
+	bool fifo;
+	u32 n = 0;
+	int ret;
+
+	guard(mutex)(&st->lock);
+	if (st->n5_steps == on)
+		return 0;
+
+	fifo = st->chip_config.accl_fifo_enable || st->chip_config.gyro_fifo_enable;
+	if (on) {
+		/* held until the counter is switched off, so that the supply stays on */
+		ret = pm_runtime_resume_and_get(pdev);
+		if (ret)
+			return ret;
+	}
+	if (fifo) {
+		ret = inv_mpu6050_prepare_fifo(st, false);
+		if (ret && on)
+			goto put;
+	}
+	if (on) {
+		ret = inv_mpu6050_switch_engine(st, true, INV_MPU6050_SENSOR_ACCL);
+		st->n5_steps = true;
+		if (!ret)
+			ret = n5_steps_rest(st);
+		if (!ret)
+			ret = n5_steps_sampling(st);
+		if (!ret)
+			ret = n5_dmp_start(st);
+		if (ret) {
+			dev_err(pdev, "step counter not started: %d\n", ret);
+			n5_dmp_stop(st);
+			st->n5_steps = false;
+			n5_steps_sampling(st);
+		}
+	} else {
+		ret = n5_dmp_steps(st, &n);
+		if (!ret)
+			st->n5_steps_before += n;
+		n5_dmp_stop(st);
+		st->n5_steps = false;
+		ret = n5_steps_sampling(st);
+		/* the accelerometer goes off with the chip, or with whoever else uses it */
+	}
+	if (fifo)
+		inv_mpu6050_prepare_fifo(st, true);
+	if (st->n5_steps)
+		return ret;
+put:
+	pm_runtime_put_autosuspend(pdev);
+	return ret;
+}
+
 static int
 inv_mpu6050_read_raw(struct iio_dev *indio_dev,
 		     struct iio_chan_spec const *chan,
@@ -810,11 +910,21 @@ inv_mpu6050_read_raw(struct iio_dev *indio_dev,
 	int ret = 0;
 
 	switch (mask) {
+	case IIO_CHAN_INFO_ENABLE:
+		if (chan->type != IIO_STEPS)
+			return -EINVAL;
+		*val = st->n5_steps;
+		return IIO_VAL_INT;
+	case IIO_CHAN_INFO_PROCESSED:
+		if (chan->type != IIO_STEPS)
+			return -EINVAL;
+		return n5_steps_read(st, val);
 	case IIO_CHAN_INFO_RAW:
 		if (!iio_device_claim_direct(indio_dev))
 			return -EBUSY;
 		mutex_lock(&st->lock);
 		ret = inv_mpu6050_read_channel_data(indio_dev, chan, val);
+		n5_steps_rest(st);
 		mutex_unlock(&st->lock);
 		iio_device_release_direct(indio_dev);
 		return ret;
@@ -931,7 +1041,7 @@ static int inv_mpu6050_write_accel_scale(struct inv_mpu6050_state *st, int val,
 				return result;
 
 			st->chip_config.accl_fs = i;
-			return 0;
+			return st->n5_steps ? n5_dmp_scale(st) : 0;
 		}
 	}
 
@@ -945,6 +1055,9 @@ static int inv_mpu6050_write_raw(struct iio_dev *indio_dev,
 	struct inv_mpu6050_state  *st = iio_priv(indio_dev);
 	struct device *pdev = regmap_get_device(st->map);
 	int result;
+
+	if (mask == IIO_CHAN_INFO_ENABLE && chan->type == IIO_STEPS)
+		return n5_steps_set(st, val);
 
 	/*
 	 * we should only update scale when the chip is disabled, i.e.
@@ -1163,7 +1276,7 @@ static int inv_mpu6050_set_wom_lp(struct inv_mpu6050_state *st, bool on)
 		if (result)
 			return result;
 		/* restore accel low pass filter */
-		result = inv_mpu6050_set_accel_lpf_regs(st, st->chip_config.lpf);
+		result = inv_mpu6050_set_accel_lpf_regs(st, n5_chip_lpf(st));
 	}
 
 	return result;
@@ -1336,10 +1449,10 @@ static int inv_mpu6050_set_lpf(struct inv_mpu6050_state *st, int rate)
 			break;
 		}
 	}
-	result = inv_mpu6050_set_lpf_regs(st, data);
+	st->chip_config.lpf = data;
+	result = inv_mpu6050_set_lpf_regs(st, n5_chip_lpf(st));
 	if (result)
 		return result;
-	st->chip_config.lpf = data;
 
 	return 0;
 }
@@ -1389,7 +1502,8 @@ inv_mpu6050_fifo_rate_store(struct device *dev, struct device_attribute *attr,
 	if (result)
 		goto fifo_rate_fail_unlock;
 
-	result = regmap_write(st->map, st->reg->sample_rate_div, d);
+	if (!st->n5_steps)
+		result = regmap_write(st->map, st->reg->sample_rate_div, d);
 	if (result)
 		goto fifo_rate_fail_power_off;
 	st->chip_config.divider = d;
@@ -1598,6 +1712,29 @@ static const struct iio_chan_spec inv_mpu6500_channels[] = {
 
 	INV_MPU6050_EVENT_CHAN(IIO_ACCEL, IIO_MOD_X_OR_Y_OR_Z,
 			       inv_wom_events, ARRAY_SIZE(inv_wom_events)),
+};
+
+/* n5: the same with the step counter of the motion processor */
+static const struct iio_chan_spec n5_mpu6515_channels[] = {
+	IIO_CHAN_SOFT_TIMESTAMP(INV_MPU6050_SCAN_TIMESTAMP),
+
+	INV_MPU6050_TEMP_CHAN(INV_MPU6050_SCAN_TEMP),
+
+	INV_MPU6050_CHAN(IIO_ANGL_VEL, IIO_MOD_X, INV_MPU6050_SCAN_GYRO_X),
+	INV_MPU6050_CHAN(IIO_ANGL_VEL, IIO_MOD_Y, INV_MPU6050_SCAN_GYRO_Y),
+	INV_MPU6050_CHAN(IIO_ANGL_VEL, IIO_MOD_Z, INV_MPU6050_SCAN_GYRO_Z),
+
+	INV_MPU6050_CHAN(IIO_ACCEL, IIO_MOD_X, INV_MPU6050_SCAN_ACCL_X),
+	INV_MPU6050_CHAN(IIO_ACCEL, IIO_MOD_Y, INV_MPU6050_SCAN_ACCL_Y),
+	INV_MPU6050_CHAN(IIO_ACCEL, IIO_MOD_Z, INV_MPU6050_SCAN_ACCL_Z),
+
+	INV_MPU6050_EVENT_CHAN(IIO_ACCEL, IIO_MOD_X_OR_Y_OR_Z,
+			       inv_wom_events, ARRAY_SIZE(inv_wom_events)),
+	{
+		.type = IIO_STEPS,
+		.info_mask_separate = BIT(IIO_CHAN_INFO_PROCESSED) | BIT(IIO_CHAN_INFO_ENABLE),
+		.scan_index = -1,
+	},
 };
 
 #define INV_MPU6050_SCAN_MASK_3AXIS_ACCEL	\
@@ -1935,9 +2072,9 @@ int n5_inv_mpu_restore(struct inv_mpu6050_state *st)
 	if (!ret)
 		ret = inv_mpu6050_set_gyro_fsr(st, st->chip_config.fsr);
 	if (!ret)
-		ret = inv_mpu6050_set_lpf_regs(st, st->chip_config.lpf);
+		ret = inv_mpu6050_set_lpf_regs(st, n5_chip_lpf(st));
 	if (!ret)
-		ret = regmap_write(st->map, st->reg->sample_rate_div, st->chip_config.divider);
+		ret = regmap_write(st->map, st->reg->sample_rate_div, n5_chip_divider(st));
 	if (!ret)
 		ret = regmap_write(st->map, st->reg->accl_config,
 				   st->chip_config.accl_fs << INV_MPU6050_ACCL_CONFIG_FSR_SHIFT);
@@ -2206,6 +2343,11 @@ int inv_mpu_core_probe(struct regmap *regmap, int irq, const char *name,
 		indio_dev->num_channels = ARRAY_SIZE(inv_mpu6500_channels);
 		indio_dev->available_scan_masks = inv_icm20602_scan_masks;
 		break;
+	case INV_MPU6515:
+		indio_dev->channels = n5_mpu6515_channels;
+		indio_dev->num_channels = ARRAY_SIZE(n5_mpu6515_channels);
+		indio_dev->available_scan_masks = inv_mpu_scan_masks;
+		break;
 	default:
 		indio_dev->channels = inv_mpu6500_channels;
 		indio_dev->num_channels = ARRAY_SIZE(inv_mpu6500_channels);
@@ -2282,10 +2424,10 @@ static int n5_inv_mpu_resume(struct device *dev)
 	if (wakeup) {
 		enable_irq(st->irq);
 		disable_irq_wake(st->irq);
-		result = inv_mpu6050_set_wom_lp(st, false);
+		result = st->n5_steps ? 0 : inv_mpu6050_set_wom_lp(st, false);
 		if (result)
 			return result;
-	} else {
+	} else if (!st->n5_steps) {
 		result = inv_mpu_core_enable_regulator_vddio(st);
 		if (result)
 			return result;
@@ -2306,6 +2448,15 @@ static int n5_inv_mpu_resume(struct device *dev)
 		result = inv_mpu6050_set_wom_int(st, true);
 		if (result)
 			return result;
+	}
+
+	if (st->n5_steps) {
+		result = regmap_update_bits(st->map, st->reg->int_enable, INV_MPU6050_BIT_DMP_INT_EN,
+					    INV_MPU6050_BIT_DMP_INT_EN);
+		if (result)
+			return result;
+		/* there may be steps from the time in sleep */
+		n5_steps_event(indio_dev);
 	}
 
 	if (iio_buffer_enabled(indio_dev))
@@ -2355,13 +2506,19 @@ static int n5_inv_mpu_suspend(struct device *dev)
 	if (result)
 		return result;
 
+	if (st->n5_steps) {
+		result = regmap_update_bits(st->map, st->reg->int_enable, INV_MPU6050_BIT_DMP_INT_EN, 0);
+		if (result)
+			return result;
+	}
+
 	if (wakeup) {
-		result = inv_mpu6050_set_wom_lp(st, true);
+		result = st->n5_steps ? 0 : inv_mpu6050_set_wom_lp(st, true);
 		if (result)
 			return result;
 		enable_irq_wake(st->irq);
 		disable_irq(st->irq);
-	} else {
+	} else if (!st->n5_steps) {
 		result = inv_mpu6050_set_power_itg(st, false);
 		if (result)
 			return result;

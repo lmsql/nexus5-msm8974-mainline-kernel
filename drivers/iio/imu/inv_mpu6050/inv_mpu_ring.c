@@ -60,6 +60,13 @@ irqreturn_t inv_mpu6050_read_fifo(int irq, void *p)
 		st->chip_config.gyro_fifo_enable |
 		st->chip_config.magn_fifo_enable))
 		goto end_session;
+	/* n5: an interrupt every 5 ms while steps are counted; leave the FIFO alone until a sample is
+	 * due, but for 100 ms at most, it holds 200 ms */
+	if (st->n5_steps && st->n5_thin_ms + N5_STEPS_MS < st->chip_config.divider + 1 &&
+	    (st->n5_thin_ms / N5_STEPS_MS) % 20 != 19) {
+		st->n5_thin_ms += N5_STEPS_MS;
+		goto end_session;
+	}
 	bytes_per_datum = 0;
 	if (st->chip_config.accl_fifo_enable)
 		bytes_per_datum += INV_MPU6050_BYTES_PER_3AXIS_SENSOR;
@@ -99,6 +106,21 @@ irqreturn_t inv_mpu6050_read_fifo(int irq, void *p)
 	fifo_count = nb * bytes_per_datum;
 	if (nb == 0)
 		goto end_session;
+	if (st->n5_steps) {
+		u32 want = st->chip_config.divider + 1;
+
+		result = regmap_noinc_read(st->map, st->reg->fifo_r_w, st->data, fifo_count);
+		if (result)
+			goto flush_fifo;
+		/* the interrupt's own time belongs to the newest sample */
+		st->n5_thin_ms += N5_STEPS_MS;
+		if (st->n5_thin_ms >= want) {
+			st->n5_thin_ms = min(st->n5_thin_ms - want, want - 1);
+			memcpy(data, &st->data[(nb - 1) * bytes_per_datum], bytes_per_datum);
+			iio_push_to_buffers_with_timestamp(indio_dev, data, pf->timestamp);
+		}
+		goto end_session;
+	}
 	/* Each FIFO data contains all sensors, so same number for FIFO and sensor data */
 	fifo_period = NSEC_PER_SEC / INV_MPU6050_DIVIDER_TO_FIFO_RATE(st->chip_config.divider);
 	inv_sensors_timestamp_interrupt(&st->timestamp, 1, pf->timestamp);

@@ -110,6 +110,7 @@ int inv_mpu6050_prepare_fifo(struct inv_mpu6050_state *st, bool enable)
 	int ret;
 
 	if (enable) {
+		st->n5_thin_ms = 0;
 		/* reset timestamping */
 		inv_sensors_timestamp_reset(&st->timestamp);
 		/* reset FIFO */
@@ -194,6 +195,7 @@ static int inv_mpu6050_set_enable(struct iio_dev *indio_dev, bool enable)
 		result = inv_mpu6050_prepare_fifo(st, false);
 		if (result)
 			goto error_power_off;
+		n5_steps_rest(st);
 		pm_runtime_put_autosuspend(pdev);
 	}
 
@@ -286,6 +288,8 @@ static irqreturn_t inv_mpu6050_interrupt_handle(int irq, void *p)
 						     IIO_EV_TYPE_ROC, IIO_EV_DIR_RISING);
 			iio_push_event(indio_dev, ev_code, st->it_timestamp);
 		}
+		if (st->n5_steps && (int_status & INV_MPU6500_BIT_DMP_INT))
+			n5_steps_event(indio_dev);
 	}
 
 data_ready_interrupt:

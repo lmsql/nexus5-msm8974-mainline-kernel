@@ -212,6 +212,11 @@ struct inv_mpu6050_state {
 	struct mutex n5_lock;
 	struct notifier_block n5_vdd_nb;
 	struct notifier_block n5_vddio_nb;
+	/* n5: steps counted by the chip; it then samples at 200 Hz and the FIFO is thinned out to the rate asked for */
+	bool n5_steps;
+	u32 n5_steps_before;
+	u32 n5_thin_ms;
+	const struct firmware *n5_dmp_fw;
 	unsigned skip_samples;
 	struct inv_sensors_timestamp timestamp;
 	struct regulator *vdd_supply;
@@ -282,6 +287,7 @@ struct inv_mpu6050_state {
 #define INV_MPU6050_REG_RAW_GYRO            0x43
 
 #define INV_MPU6050_REG_INT_STATUS          0x3A
+#define INV_MPU6500_BIT_DMP_INT             BIT(1)
 #define INV_MPU6500_BIT_WOM_INT             BIT(6)
 #define INV_ICM20608_BIT_WOM_INT            GENMASK(7, 5)
 #define INV_MPU6050_BIT_FIFO_OVERFLOW_INT   0x10
@@ -412,7 +418,7 @@ struct inv_mpu6050_state {
 #define INV_MPU6050_INTERNAL_FREQ_HZ		1000
 /* return the frequency divider (chip sample rate divider + 1) */
 #define INV_MPU6050_FREQ_DIVIDER(st)					\
-	((st)->chip_config.divider + 1)
+	(n5_chip_divider(st) + 1)
 /* chip sample rate divider to fifo rate */
 #define INV_MPU6050_FIFO_RATE_TO_DIVIDER(fifo_rate)			\
 	((INV_MPU6050_INTERNAL_FREQ_HZ / (fifo_rate)) - 1)
@@ -520,6 +526,24 @@ void inv_mpu_acpi_delete_mux_client(struct i2c_client *client);
 int inv_mpu_core_probe(struct regmap *regmap, int irq, const char *name,
 		int (*inv_mpu_bus_setup)(struct iio_dev *), int chip_type);
 int n5_inv_mpu_restore(struct inv_mpu6050_state *st);
+int n5_dmp_start(struct inv_mpu6050_state *st);
+void n5_dmp_stop(struct inv_mpu6050_state *st);
+int n5_dmp_scale(struct inv_mpu6050_state *st);
+int n5_dmp_steps(struct inv_mpu6050_state *st, u32 *steps);
+int n5_steps_rest(struct inv_mpu6050_state *st);
+void n5_steps_event(struct iio_dev *indio_dev);
+
+/* the chip's own divider: 200 Hz while it counts steps, its program works at no other rate */
+#define N5_STEPS_MS		5
+static inline unsigned int n5_chip_divider(const struct inv_mpu6050_state *st)
+{
+	return st->n5_steps ? N5_STEPS_MS - 1 : st->chip_config.divider;
+}
+
+static inline enum inv_mpu6050_filter_e n5_chip_lpf(const struct inv_mpu6050_state *st)
+{
+	return st->n5_steps ? INV_MPU6050_FILTER_45HZ : st->chip_config.lpf;
+}
 extern const struct dev_pm_ops inv_mpu_pmops;
 
 #endif
