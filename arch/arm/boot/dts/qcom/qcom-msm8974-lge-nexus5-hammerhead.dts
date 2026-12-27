@@ -1244,6 +1244,13 @@
 		qcom,ratiometric;
 		qcom,hw-settle-time = <10000>;
 	};
+
+	/* board thermistor, settings of the vendor kernel (xo_therm_pu2) */
+	channel@b2 {
+		reg = <VADC_LR_MUX3_PU2_XO_THERM>;
+		qcom,ratiometric;
+		qcom,hw-settle-time = <200>;
+	};
 };
 
 /*
@@ -1253,6 +1260,12 @@
 #include <dt-bindings/thermal/thermal.h>
 
 / {
+	board_therm: board-thermal-sensor {
+		compatible = "lge,hammerhead-board-thermal";
+		io-channels = <&pm8941_vadc VADC_LR_MUX3_PU2_XO_THERM>;
+		#thermal-sensor-cells = <0>;
+	};
+
 	n5-cpufreq {
 		compatible = "lg,hammerhead-cpufreq";
 		interconnects = <&bimc BIMC_MAS_AMPSS_M0 &bimc BIMC_SLV_EBI_CH0>;
@@ -1274,6 +1287,25 @@
 	};
 
 	thermal-zones {
+		/*
+		 * The three steps of the original thermal-engine-8974.conf (SKIN_THERMAL_management_1).
+		 * A CPU state is the number of steps below 2265600 kHz: 1 = 1958400, 3 = 1574400, 6 = 1190400.
+		 */
+		board-thermal {
+			polling-delay = <10000>;
+			polling-delay-passive = <10000>;
+			thermal-sensors = <&board_therm>;
+			trips {
+				board_warm: trip0 { temperature = <40000>; hysteresis = <1500>; type = "passive"; };
+				board_hot: trip1 { temperature = <42000>; hysteresis = <1500>; type = "passive"; };
+				board_hotter: trip2 { temperature = <44000>; hysteresis = <1500>; type = "passive"; };
+			};
+			cooling-maps {
+				map0 { trip = <&board_warm>; cooling-device = <&cpu0 1 1>; };
+				map1 { trip = <&board_hot>; cooling-device = <&cpu0 3 3>; };
+				map2 { trip = <&board_hotter>; cooling-device = <&cpu0 6 6>; };
+			};
+		};
 		cpu0-thermal {
 			trips {
 				trip0 { temperature = <70000>; };

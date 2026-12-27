@@ -477,6 +477,14 @@ source "drivers/thermal/spacemit/Kconfig"
 
 source "drivers/thermal/tegra/Kconfig"
 
+config N5_BOARD_THERMAL
+	bool "Nexus 5 board temperature sensor"
+	depends on IIO && THERMAL_OF
+	help
+	  Thermal zone on the board thermistor of the LG Nexus 5, with the
+	  speed steps of the original software. A broken sensor releases
+	  the steps instead of holding the CPU down.
+
 config GENERIC_ADC_THERMAL
 	tristate "Generic ADC based thermal sensor"
 	depends on IIO
