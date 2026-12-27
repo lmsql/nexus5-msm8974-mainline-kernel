@@ -191,6 +191,12 @@
 		#size-cells = <1>;
 		ranges;
 
+		/* TrustZone keeps its applications here, the vendor kernel leaves it out too */
+		tzapp_region: memory@7b00000 {
+			reg = <0x07b00000 0x500000>;
+			no-map;
+		};
+
 		mpss_region: mpss@8000000 {
 			reg = <0x08000000 0x5100000>;
 			no-map;
