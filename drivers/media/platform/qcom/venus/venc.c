@@ -524,6 +524,9 @@ static int venc_subscribe_event(struct v4l2_fh *fh,
 	}
 }
 
+static int venc_pm_get(struct venus_inst *inst);
+static int venc_pm_put(struct venus_inst *inst, bool autosuspend);
+
 static int
 venc_encoder_cmd(struct file *file, void *fh, struct v4l2_encoder_cmd *cmd)
 {
@@ -532,6 +535,11 @@ venc_encoder_cmd(struct file *file, void *fh, struct v4l2_encoder_cmd *cmd)
 	int ret = 0;
 
 	ret = v4l2_m2m_ioctl_try_encoder_cmd(file, fh, cmd);
+	if (ret)
+		return ret;
+
+	/* the core may have been suspended since the last picture */
+	ret = venc_pm_get(inst);
 	if (ret)
 		return ret;
 
@@ -566,6 +574,7 @@ venc_encoder_cmd(struct file *file, void *fh, struct v4l2_encoder_cmd *cmd)
 
 unlock:
 	mutex_unlock(&inst->lock);
+	venc_pm_put(inst, true);
 	return ret;
 }
 
@@ -1317,6 +1326,21 @@ error:
 	return ret;
 }
 
+static void venc_stop_streaming(struct vb2_queue *q)
+{
+	struct venus_inst *inst = vb2_get_drv_priv(q);
+	int ret;
+
+	/*
+	 * The core suspends two seconds after the last picture. Without this
+	 * every command of the stop runs into its timeout of a second.
+	 */
+	ret = venc_pm_get(inst);
+	venus_helper_vb2_stop_streaming(q);
+	if (!ret)
+		venc_pm_put(inst, true);
+}
+
 static void venc_vb2_buf_queue(struct vb2_buffer *vb)
 {
 	struct venus_inst *inst = vb2_get_drv_priv(vb->vb2_queue);
@@ -1345,7 +1369,7 @@ static const struct vb2_ops venc_vb2_ops = {
 	.buf_cleanup = venc_buf_cleanup,
 	.buf_prepare = venus_helper_vb2_buf_prepare,
 	.start_streaming = venc_start_streaming,
-	.stop_streaming = venus_helper_vb2_stop_streaming,
+	.stop_streaming = venc_stop_streaming,
 	.buf_queue = venc_vb2_buf_queue,
 };
 
