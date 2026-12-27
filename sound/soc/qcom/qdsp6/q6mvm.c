@@ -136,6 +136,67 @@ int q6mvm_start(struct q6voice_session *mvm, bool state)
 }
 EXPORT_SYMBOL_GPL(q6mvm_start);
 
+struct vss_imemory_cmd_map_physical_cmd {
+	struct apr_hdr hdr;
+	/* where the table with the memory blocks is */
+	u64 table_address;
+	u32 table_size;
+	u8 is_cached;
+	u16 cache_line_size;
+	/* bit 0: read, bit 1: write */
+	u32 access_mask;
+	u32 page_align;
+	u8 min_data_width;
+	u8 max_data_width;
+} __packed;
+
+struct vss_imemory_cmd_unmap_cmd {
+	struct apr_hdr hdr;
+	u32 mem_handle;
+} __packed;
+
+/* Give the voice services access to a piece of our memory, described by a table in memory. */
+int q6mvm_map_memory(struct q6voice_session *mvm, dma_addr_t table,
+		     u32 table_size, u32 *mem_handle)
+{
+	struct vss_imemory_cmd_map_physical_cmd cmd = {};
+	int ret;
+
+	cmd.hdr.pkt_size = sizeof(cmd);
+	cmd.hdr.opcode = VSS_IMEMORY_CMD_MAP_PHYSICAL;
+	cmd.table_address = table;
+	cmd.table_size = table_size;
+	cmd.is_cached = true;
+	cmd.cache_line_size = 128;
+	cmd.access_mask = 3;
+	cmd.page_align = 4096;
+	cmd.min_data_width = 8;
+	cmd.max_data_width = 64;
+
+	mvm->mem_handle = 0;
+	ret = q6voice_common_send(mvm, &cmd.hdr);
+	if (ret)
+		return ret;
+	if (!mvm->mem_handle)
+		return -EIO;
+
+	*mem_handle = mvm->mem_handle;
+	return 0;
+}
+EXPORT_SYMBOL_GPL(q6mvm_map_memory);
+
+int q6mvm_unmap_memory(struct q6voice_session *mvm, u32 mem_handle)
+{
+	struct vss_imemory_cmd_unmap_cmd cmd = {};
+
+	cmd.hdr.pkt_size = sizeof(cmd);
+	cmd.hdr.opcode = VSS_IMEMORY_CMD_UNMAP;
+	cmd.mem_handle = mem_handle;
+
+	return q6voice_common_send(mvm, &cmd.hdr);
+}
+EXPORT_SYMBOL_GPL(q6mvm_unmap_memory);
+
 static int q6mvm_probe(struct apr_device *adev)
 {
 	int ret;

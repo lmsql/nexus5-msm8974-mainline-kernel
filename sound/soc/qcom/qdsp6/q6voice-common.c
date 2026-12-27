@@ -161,14 +161,46 @@ err:
 }
 EXPORT_SYMBOL_GPL(q6voice_session_create);
 
+/* A successful VSS_IMEMORY_CMD_MAP_PHYSICAL is answered with the handle, not with a basic result. */
+static void q6voice_session_mapped(struct q6voice_session *s,
+				   struct apr_resp_pkt *data)
+{
+	unsigned long flags;
+
+	if (data->payload_size < sizeof(u32))
+		return;
+
+	spin_lock_irqsave(&s->lock, flags);
+	if (s->expected_opcode != VSS_IMEMORY_CMD_MAP_PHYSICAL) {
+		spin_unlock_irqrestore(&s->lock, flags);
+		dev_warn(s->dev, "unexpected memory handle\n");
+		return;
+	}
+	s->mem_handle = *(u32 *)data->payload;
+	s->result = 0;
+	s->expected_opcode = 0;
+	spin_unlock_irqrestore(&s->lock, flags);
+
+	wake_up(&s->wait);
+}
+
 static void q6voice_session_callback(struct q6voice_session *s,
 				     struct apr_resp_pkt *data)
 {
 	struct aprv2_ibasic_rsp_result_t *result = data->payload;
 	unsigned long flags;
 
+	if (data->hdr.opcode == VSS_IMEMORY_RSP_MAP) {
+		q6voice_session_mapped(s, data);
+		return;
+	}
+
 	if (data->hdr.opcode != APR_BASIC_RSP_RESULT)
 		return; /* Not handled here */
+
+	/* only a failure ends a map command here, the handle comes on its own */
+	if (result->opcode == VSS_IMEMORY_CMD_MAP_PHYSICAL && !result->status)
+		return;
 
 	dev_dbg(s->dev, "basic result: opcode %#x, status: %#x\n",
 		result->opcode, result->status);
@@ -266,6 +298,49 @@ int q6voice_common_send(struct q6voice_session *s, struct apr_hdr *hdr)
 	return 0;
 }
 EXPORT_SYMBOL_GPL(q6voice_common_send);
+
+struct vss_register_calibration_data_cmd {
+	struct apr_hdr hdr;
+	u32 mem_handle;
+	u64 mem_address;
+	u32 mem_size;
+	/* left out of the packet for a table without columns */
+	u8 column_info[Q6VOICE_COLUMN_INFO_SIZE];
+} __packed;
+
+int q6voice_common_register_cal(struct q6voice_session *s, u32 opcode,
+				u32 mem_handle,
+				const struct q6voice_cal_table *table)
+{
+	struct vss_register_calibration_data_cmd cmd = {};
+
+	if (table->columns_size > sizeof(cmd.column_info))
+		return -EINVAL;
+
+	cmd.hdr.pkt_size = table->columns ? sizeof(cmd) :
+			   offsetof(struct vss_register_calibration_data_cmd, column_info);
+	cmd.hdr.opcode = opcode;
+	cmd.mem_handle = mem_handle;
+	cmd.mem_address = table->address;
+	cmd.mem_size = table->size;
+	if (table->columns)
+		memcpy(cmd.column_info, table->columns, table->columns_size);
+
+	return q6voice_common_send(s, &cmd.hdr);
+}
+EXPORT_SYMBOL_GPL(q6voice_common_register_cal);
+
+/* A command without parameters */
+int q6voice_common_simple_cmd(struct q6voice_session *s, u32 opcode)
+{
+	struct apr_pkt cmd = {};
+
+	cmd.hdr.pkt_size = APR_HDR_SIZE;
+	cmd.hdr.opcode = opcode;
+
+	return q6voice_common_send(s, &cmd.hdr);
+}
+EXPORT_SYMBOL_GPL(q6voice_common_simple_cmd);
 
 MODULE_AUTHOR("Stephan Gerhold <stephan@gerhold.net>");
 MODULE_DESCRIPTION("Q6Voice common session management");

@@ -35,7 +35,27 @@ static int q6voice_dai_startup(struct snd_pcm_substream *substream,
 		return -EINVAL;
 	}
 
+	/* the calibrated path starts in prepare, when the ports of the codec are up */
+	if (q6voice_get_handset_cal(v, path))
+		return 0;
+
 	return q6voice_start(v, path, substream->stream);
+}
+
+static int q6voice_dai_prepare(struct snd_pcm_substream *substream,
+			       struct snd_soc_dai *dai)
+{
+	struct q6voice *v = snd_soc_dai_get_drvdata(dai);
+	enum q6voice_path_type path = q6voice_get_path(dai->driver->id);
+	int ret;
+
+	if (path == Q6VOICE_PATH_COUNT)
+		return -EINVAL;
+
+	ret = q6voice_start(v, path, substream->stream);
+
+	/* started in startup, or prepared again */
+	return ret == -EALREADY ? 0 : ret;
 }
 
 static void q6voice_dai_shutdown(struct snd_pcm_substream *substream,
@@ -54,6 +74,7 @@ static void q6voice_dai_shutdown(struct snd_pcm_substream *substream,
 
 static struct snd_soc_dai_ops q6voice_dai_ops = {
 	.startup = q6voice_dai_startup,
+	.prepare = q6voice_dai_prepare,
 	.shutdown = q6voice_dai_shutdown,
 };
 
@@ -250,7 +271,31 @@ static int q6voice_put_record(struct snd_kcontrol *kcontrol, struct snd_ctl_elem
 	return ret ? ret : 1;
 }
 
+static int q6voice_get_handset(struct snd_kcontrol *kcontrol, struct snd_ctl_elem_value *ucontrol)
+{
+	struct snd_soc_component *c = snd_kcontrol_chip(kcontrol);
+	struct q6voice *v = snd_soc_component_get_drvdata(c);
+
+	ucontrol->value.integer.value[0] = q6voice_get_handset_cal(v, Q6VOICE_PATH_VOICE);
+	return 0;
+}
+
+static int q6voice_put_handset(struct snd_kcontrol *kcontrol, struct snd_ctl_elem_value *ucontrol)
+{
+	struct snd_soc_component *c = snd_kcontrol_chip(kcontrol);
+	struct q6voice *v = snd_soc_component_get_drvdata(c);
+	bool on = !!ucontrol->value.integer.value[0];
+	int ret;
+
+	if (on == q6voice_get_handset_cal(v, Q6VOICE_PATH_VOICE))
+		return 0;
+
+	ret = q6voice_set_handset_cal(v, Q6VOICE_PATH_VOICE, on);
+	return ret ? ret : 1;
+}
+
 static const struct snd_kcontrol_new q6voice_kcontrols[] = {
+	SOC_SINGLE_BOOL_EXT("CS-Voice Handset Calibration", 0, q6voice_get_handset, q6voice_put_handset),
 	SOC_SINGLE_BOOL_EXT("CS-Voice Record", 0, q6voice_get_record, q6voice_put_record),
 	SOC_SINGLE_EXT("VoiceMMode1 TX Topology", VOICEMMODE1, 1, S32_MAX, 0,
 		       q6voice_get_topology_kctrl, q6voice_put_topology_kctrl),

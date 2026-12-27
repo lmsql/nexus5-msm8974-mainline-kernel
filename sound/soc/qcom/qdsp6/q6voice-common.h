@@ -5,6 +5,10 @@
 #include <linux/soc/qcom/apr.h>
 #include "q6voice.h"
 
+#define VSS_IMEMORY_CMD_MAP_PHYSICAL	0x00011334
+#define VSS_IMEMORY_RSP_MAP		0x00011336
+#define VSS_IMEMORY_CMD_UNMAP		0x00011337
+
 enum q6voice_service_type {
 	Q6VOICE_SERVICE_MVM,
 	Q6VOICE_SERVICE_CVP,
@@ -28,6 +32,8 @@ struct q6voice_session {
 	spinlock_t lock;
 	u32 expected_opcode;
 	u32 result;
+	/* handle of the last memory region mapped through this session */
+	u32 mem_handle;
 };
 
 int q6voice_common_probe(struct apr_device *adev, enum q6voice_service_type type);
@@ -40,5 +46,20 @@ struct q6voice_session *q6voice_session_create(enum q6voice_service_type type,
 					       enum q6voice_path_type path,
 					       struct apr_hdr *hdr);
 void q6voice_session_release(struct q6voice_session *s);
+
+#define Q6VOICE_COLUMN_INFO_SIZE	324
+
+/* A calibration table in memory mapped by the MVM and the description of its columns */
+struct q6voice_cal_table {
+	u64 address;
+	u32 size;
+	const void *columns;
+	u32 columns_size;
+};
+
+int q6voice_common_register_cal(struct q6voice_session *s, u32 opcode,
+				u32 mem_handle,
+				const struct q6voice_cal_table *table);
+int q6voice_common_simple_cmd(struct q6voice_session *s, u32 opcode);
 
 #endif /*_Q6_VOICE_COMMON_H */

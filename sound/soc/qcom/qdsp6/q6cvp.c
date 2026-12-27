@@ -303,6 +303,31 @@ int q6cvp_enable(struct q6voice_session *cvp, bool state)
 }
 EXPORT_SYMBOL_GPL(q6cvp_enable);
 
+#define VSS_IVOLUME_CMD_SET_STEP	0x000112C2
+#define VSS_IVOLUME_DIRECTION_RX	1
+
+struct vss_ivolume_cmd_set_step_cmd {
+	struct apr_hdr hdr;
+	u16 direction;
+	u32 value;
+	u16 ramp_duration_ms;
+} __packed;
+
+/* Choose a step of the registered volume calibration table. */
+int q6cvp_set_rx_volume_step(struct q6voice_session *cvp, u32 step)
+{
+	struct vss_ivolume_cmd_set_step_cmd cmd = {};
+
+	cmd.hdr.pkt_size = sizeof(cmd);
+	cmd.hdr.opcode = VSS_IVOLUME_CMD_SET_STEP;
+	cmd.direction = VSS_IVOLUME_DIRECTION_RX;
+	cmd.value = step;
+	cmd.ramp_duration_ms = 20;
+
+	return q6voice_common_send(cvp, &cmd.hdr);
+}
+EXPORT_SYMBOL_GPL(q6cvp_set_rx_volume_step);
+
 static int q6cvp_probe(struct apr_device *adev)
 {
 	return q6voice_common_probe(adev, Q6VOICE_SERVICE_CVP);
