@@ -127,11 +127,16 @@ irqreturn_t mdp5_irq(struct msm_kms *kms)
 
 	VERB("status=%08x", status);
 
-	mdp_dispatch_irqs(mdp_kms, status);
-
+	/*
+	 * First count the vblank, then finish the page flip that came with it:
+	 * the flip event and the out fence carry the time of the last vblank
+	 * that was counted, so the other way round they are one frame early.
+	 */
 	drm_for_each_crtc(crtc, dev)
 		if (status & mdp5_crtc_vblank(crtc))
 			drm_crtc_handle_vblank(crtc);
+
+	mdp_dispatch_irqs(mdp_kms, status);
 
 	return IRQ_HANDLED;
 }
