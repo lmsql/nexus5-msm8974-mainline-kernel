@@ -957,8 +957,16 @@ static void hidinput_configure_usage(struct hid_input *hidinput, struct hid_fiel
 			break;
 
 		case HID_GD_HATSWITCH:
-			usage->hat_min = field->logical_minimum;
-			usage->hat_max = field->logical_maximum;
+			/*
+			 * The Gamevice pads use two hat switches as plain 8 bit
+			 * axes, 1 to 255 with 128 at rest. They worked while
+			 * hat_max was too small for 255.
+			 */
+			if (device->vendor != USB_VENDOR_ID_GAMEVICE ||
+			    field->logical_maximum < 255) {
+				usage->hat_min = field->logical_minimum;
+				usage->hat_max = field->logical_maximum;
+			}
 			map_abs(ABS_HAT0X);
 			break;
 
