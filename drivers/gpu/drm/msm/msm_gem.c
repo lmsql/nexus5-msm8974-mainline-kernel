@@ -43,6 +43,7 @@ static void update_ctx_mem(struct drm_file *file, ssize_t size)
 static int msm_gem_open(struct drm_gem_object *obj, struct drm_file *file)
 {
 	msm_gem_vma_get(obj);
+	atomic_inc(&to_msm_bo(obj)->open_handles);
 	update_ctx_mem(file, obj->size);
 	return 0;
 }
@@ -56,20 +57,29 @@ static void msm_gem_close(struct drm_gem_object *obj, struct drm_file *file)
 	struct msm_context *ctx = file->driver_priv;
 	struct drm_gpuvm *vm;
 	struct drm_exec exec;
+	bool shared_vm = false;
+	bool last;
 
 	update_ctx_mem(file, -obj->size);
 	msm_gem_vma_put(obj);
+	last = atomic_dec_and_test(&to_msm_bo(obj)->open_handles);
 
 	/*
 	 * One VM shared by all contexts (GPUs without per-process page tables):
 	 * every handle to this object uses the same mapping and the same GPU
 	 * address.  Leave it while another handle exists; the last close removes
 	 * it, also when this context never touched the GPU.
+	 *
+	 * obj->handle_count can not tell who is last: it drops only after this
+	 * callback, so two contexts closing together would each see the other
+	 * one, and the mapping, which holds a reference to the object, would
+	 * keep the object forever.
 	 */
 	if (priv->gpu && priv->gpu->vm && !priv->gpu->funcs->create_private_vm) {
-		if (obj->handle_count > 1)
+		if (!last)
 			return;
 		vm = priv->gpu->vm;
+		shared_vm = true;
 	} else {
 		/*
 		 * If VM isn't created yet, nothing to cleanup.  And in fact calling
@@ -97,7 +107,9 @@ static void msm_gem_close(struct drm_gem_object *obj, struct drm_file *file)
 			      MAX_SCHEDULE_TIMEOUT);
 
 	msm_gem_lock_vm_and_obj(&exec, obj, vm);
-	put_iova_spaces(obj, vm, true, "close");
+	/* opened again (dma-buf import) meanwhile: that handle's close does it */
+	if (!shared_vm || !atomic_read(&to_msm_bo(obj)->open_handles))
+		put_iova_spaces(obj, vm, true, "close");
 	drm_exec_fini(&exec);     /* drop locks */
 }
 

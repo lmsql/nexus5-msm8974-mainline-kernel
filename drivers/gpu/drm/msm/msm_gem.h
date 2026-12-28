@@ -263,6 +263,13 @@ struct msm_gem_object {
 	 * torn down.
 	 */
 	atomic_t vma_ref;
+
+	/**
+	 * @open_handles: Userspace handles, counted down at the start of close.
+	 *
+	 * Tells the last close of an object in a VM shared by all contexts.
+	 */
+	atomic_t open_handles;
 };
 #define to_msm_bo(x) container_of(x, struct msm_gem_object, base)
 
