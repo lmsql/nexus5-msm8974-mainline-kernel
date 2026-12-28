@@ -202,7 +202,7 @@ int scm_legacy_call(struct device *dev, const struct qcom_scm_desc *desc,
 
 	rsp = scm_legacy_command_to_response(cmd);
 
-	cmd_phys = dma_map_single(dev, cmd, alloc_len, DMA_TO_DEVICE);
+	cmd_phys = dma_map_single(dev, cmd, alloc_len, DMA_BIDIRECTIONAL);
 	if (dma_mapping_error(dev, cmd_phys)) {
 		kfree(cmd);
 		return -ENOMEM;
@@ -243,7 +243,7 @@ int scm_legacy_call(struct device *dev, const struct qcom_scm_desc *desc,
 			res->result[i] = le32_to_cpu(res_buf[i]);
 	}
 out:
-	dma_unmap_single(dev, cmd_phys, alloc_len, DMA_TO_DEVICE);
+	dma_unmap_single(dev, cmd_phys, alloc_len, DMA_BIDIRECTIONAL);
 	kfree(cmd);
 	return ret;
 }
