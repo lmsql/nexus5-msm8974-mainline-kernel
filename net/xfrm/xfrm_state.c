@@ -1756,14 +1756,23 @@ struct xfrm_state *xfrm_state_lookup_byspi(struct net *net, __be32 spi,
 }
 EXPORT_SYMBOL(xfrm_state_lookup_byspi);
 
-static struct xfrm_state *xfrm_state_lookup_spi_proto(struct net *net, __be32 spi, u8 proto)
+static struct xfrm_state *xfrm_state_lookup_spi_proto(struct net *net,
+						     const struct xfrm_state *n,
+						     __be32 spi)
 {
 	struct xfrm_state *x;
 	unsigned int i;
 
 	for (i = 0; i <= net->xfrm.state_hmask; i++) {
 		hlist_for_each_entry(x, xfrm_state_deref_prot(net->xfrm.state_byspi, net) + i, byspi) {
-			if (x->id.spi == spi && x->id.proto == proto)
+			/* One SPI may serve several destinations: the lookup of a
+			 * state takes the address too, and Android reserves the
+			 * same SPI for both directions of a tunnel.
+			 */
+			if (x->id.spi == spi && x->id.proto == n->id.proto &&
+			    x->props.family == n->props.family &&
+			    xfrm_addr_equal(&x->id.daddr, &n->id.daddr,
+					    n->props.family))
 				return x;
 		}
 	}
@@ -2766,7 +2775,7 @@ int xfrm_alloc_spi(struct xfrm_state *x, u32 low, u32 high,
 		newspi = htonl(spi);
 
 		spin_lock_bh(&net->xfrm.xfrm_state_lock);
-		x0 = xfrm_state_lookup_spi_proto(net, newspi, x->id.proto);
+		x0 = xfrm_state_lookup_spi_proto(net, x, newspi);
 		if (!x0) {
 			x->id.spi = newspi;
 			h = xfrm_spi_hash(net, &x->id.daddr, newspi, x->id.proto, x->props.family);
