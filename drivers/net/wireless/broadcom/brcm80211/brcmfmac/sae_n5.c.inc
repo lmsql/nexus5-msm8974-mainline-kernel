@@ -206,17 +206,17 @@ static void sae_fail(struct brcmf_sae *s, u16 status)
 }
 
 /*
- * A wrong password shows only in the second step: the Confirm of one side does not fit. Android asks for the
- * password again on "challenge failure" (or "unspecified failure") and otherwise just tries once more, so a
- * refusal before that step must not look like one.
+ * A wrong password shows only in the second step: the Confirm of one side does not fit. Android then asks for
+ * the password again on "unspecified failure" (newer versions also on "challenge failure") and otherwise just
+ * tries once more. So a refusal before that step must not look like one, and other reasons (the AP is full)
+ * stay as they are.
  */
 static u16 sae_fail_status(struct brcmf_sae *s, u16 status)
 {
-	if (s->confirm)
-		return WLAN_STATUS_CHALLENGE_FAIL;
-	if (status == WLAN_STATUS_UNSPECIFIED_FAILURE || status == WLAN_STATUS_CHALLENGE_FAIL)
-		return WLAN_STATUS_AUTH_TIMEOUT;
-	return status;
+	if (status != WLAN_STATUS_UNSPECIFIED_FAILURE && status != WLAN_STATUS_CHALLENGE_FAIL)
+		return status;
+	/* confirm: the AP has answered our Confirm */
+	return s->confirm ? WLAN_STATUS_UNSPECIFIED_FAILURE : WLAN_STATUS_AUTH_TIMEOUT;
 }
 
 static int sae_join(struct brcmf_sae *s)
