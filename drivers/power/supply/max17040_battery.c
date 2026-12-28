@@ -489,8 +489,9 @@ static int max17040_get_property(struct power_supply *psy,
 			return -ENODATA;
 
 		ret = iio_read_channel_processed(chip->channel_temp, &val->intval);
-		if (ret)
-			return ret;
+		/* "no data": another error would hide all the other values too */
+		if (ret < 0)
+			return -ENODATA;
 
 		val->intval /= 100; /* Convert from milli- to deci-degree */
 

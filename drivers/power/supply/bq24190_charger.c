@@ -253,6 +253,7 @@ struct bq24190_dev_info {
 	struct iio_channel		*vbus;
 	struct delayed_work		n5_work;
 	struct alarm			n5_alarm;
+	int				n5_blind;	/* temperature readings missed in a row */
 	int				n5_zone;
 	int				n5_type;	/* -1: nothing connected */
 	int				n5_step;
@@ -1664,6 +1665,13 @@ static void bq24190_n5_work(struct work_struct *work)
 	else if (have_temp)
 		bdi->n5_input_max = bq24190_n5_next_input_max(bdi->n5_input_max, temp);
 	iin = min(iin, bdi->n5_input_max);
+	/* a sensor that stays silent for a minute: no charging until it is back */
+	if (!online || have_temp)
+		bdi->n5_blind = 0;
+	else if (bdi->n5_blind < 5)
+		bdi->n5_blind++;
+	if (bdi->n5_blind >= 5)
+		zone = N5_COLD;
 	if (zone == N5_WARM)
 		vreg = 4100000;
 	/* no reading is no permission for more */

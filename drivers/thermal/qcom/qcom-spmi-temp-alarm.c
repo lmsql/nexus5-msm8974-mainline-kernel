@@ -144,6 +144,7 @@ struct qpnp_tm_chip {
 	struct mutex			lock;
 	bool				initialized;
 	bool				require_stage2_shutdown;
+	bool				lowest_thresholds;
 	long				temp_thresh_map[STAGE_COUNT];
 
 	struct iio_channel		*adc;
@@ -322,7 +323,7 @@ static int qpnp_tm_update_critical_trip_temp(struct qpnp_tm_chip *chip,
 	 */
 	reg = SHUTDOWN_CTRL1_RATE_25HZ;
 
-	if (temp == THERMAL_TEMP_INVALID ||
+	if (temp == THERMAL_TEMP_INVALID || chip->lowest_thresholds ||
 	    temp < stage2_threshold_min) {
 		threshold = THRESH_MIN;
 		goto skip;
@@ -795,6 +796,8 @@ static int qpnp_tm_probe(struct platform_device *pdev)
 	}
 
 	chip->base = res;
+	/* as the vendor kernel: the chip acts by itself at 125 and 145 C */
+	chip->lowest_thresholds = of_property_read_bool(node, "lge,lowest-thresholds");
 
 	ret = qpnp_tm_read(chip, QPNP_TM_REG_TYPE, &type);
 	if (ret < 0)
@@ -873,6 +876,14 @@ static int qpnp_tm_probe(struct platform_device *pdev)
 	ret = qpnp_tm_init(chip);
 	if (ret < 0)
 		return dev_err_probe(&pdev->dev, ret, "init failed\n");
+	if (chip->lowest_thresholds) {
+		u8 ctrl = 0;
+
+		ret = qpnp_tm_read(chip, QPNP_TM_REG_SHUTDOWN_CTRL1, &ctrl);
+		dev_info(&pdev->dev, "limits %ld %ld %ld mC, control 0x%02x (%d)\n",
+			 chip->temp_thresh_map[0], chip->temp_thresh_map[1],
+			 chip->temp_thresh_map[2], ctrl, ret);
+	}
 
 	devm_thermal_add_hwmon_sysfs(&pdev->dev, chip->tz_dev);
 

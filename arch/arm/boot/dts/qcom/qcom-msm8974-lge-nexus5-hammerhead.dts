@@ -72,6 +72,10 @@
 
 		vcc-supply = <&pm8941_l19>;
 		enable-gpios = <&tlmm 60 GPIO_ACTIVE_HIGH>;
+		/* motor-amp 63 and vibe-driving-ms 20 of the vendor kernel */
+		lge,centred-duty;
+		lge,steady-percent = <63>;
+		lge,kick-ms = <20>;
 	};
 
 	vreg_boost: vreg-boost {
@@ -1485,4 +1489,8 @@
 &venus {
 	vdd-mx-supply = <&pm8841_s1>;
 	status = "okay";
+};
+
+&pm8941_temp {
+	lge,lowest-thresholds;
 };

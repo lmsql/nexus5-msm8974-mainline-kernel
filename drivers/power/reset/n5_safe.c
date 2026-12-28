@@ -26,6 +26,7 @@
 #include <linux/panic.h>
 #include <linux/panic_notifier.h>
 #include <linux/smp.h>
+#include <linux/thermal.h>
 #include <linux/reboot.h>
 
 #define MARK 0x77665500

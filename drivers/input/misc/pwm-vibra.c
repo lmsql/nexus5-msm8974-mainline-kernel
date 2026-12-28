@@ -15,6 +15,8 @@
 #include <linux/input.h>
 #include <linux/kernel.h>
 #include <linux/module.h>
+#include <linux/mutex.h>
+#include <linux/workqueue.h>
 #include <linux/of.h>
 #include <linux/platform_device.h>
 #include <linux/property.h>
@@ -33,7 +35,26 @@ struct pwm_vibrator {
 	u16 level;
 	u32 direction_duty_cycle;
 	bool vcc_on;
+	/* n5: a driver chip with the middle of the duty cycle as zero */
+	bool centred;
+	u32 steady_percent;	/* of the asked force, once it turns */
+	u32 kick_ms;		/* the asked force itself, to get it going */
+	bool kicking;
+	struct mutex lock;
+	struct delayed_work kick_work;
 };
+
+static unsigned int pwm_vibrator_duty(struct pwm_vibrator *vibrator)
+{
+	unsigned int force = vibrator->level;
+
+	if (!vibrator->centred)
+		return force;
+	if (!vibrator->kicking)
+		force = force * vibrator->steady_percent / 100;
+	/* the vendor kernel: (64 + 62 * force) of 127 */
+	return (64 * 0xffff + 62 * force) / 127;
+}
 
 static int pwm_vibrator_start(struct pwm_vibrator *vibrator)
 {
@@ -53,7 +74,7 @@ static int pwm_vibrator_start(struct pwm_vibrator *vibrator)
 	gpiod_set_value_cansleep(vibrator->enable_gpio, 1);
 
 	pwm_get_state(vibrator->pwm, &state);
-	pwm_set_relative_duty_cycle(&state, vibrator->level, 0xffff);
+	pwm_set_relative_duty_cycle(&state, pwm_vibrator_duty(vibrator), 0xffff);
 	state.enabled = true;
 
 	err = pwm_apply_might_sleep(vibrator->pwm, &state);
@@ -97,10 +118,31 @@ static void pwm_vibrator_play_work(struct work_struct *work)
 	struct pwm_vibrator *vibrator = container_of(work,
 					struct pwm_vibrator, play_work);
 
-	if (vibrator->level)
+	mutex_lock(&vibrator->lock);
+	if (vibrator->level) {
+		if (vibrator->kick_ms && !vibrator->vcc_on) {
+			vibrator->kicking = true;
+			mod_delayed_work(system_highpri_wq, &vibrator->kick_work,
+					 msecs_to_jiffies(vibrator->kick_ms));
+		}
 		pwm_vibrator_start(vibrator);
-	else
+	} else {
+		vibrator->kicking = false;
 		pwm_vibrator_stop(vibrator);
+	}
+	mutex_unlock(&vibrator->lock);
+}
+
+static void pwm_vibrator_kick_work(struct work_struct *work)
+{
+	struct pwm_vibrator *vibrator = container_of(to_delayed_work(work),
+					struct pwm_vibrator, kick_work);
+
+	mutex_lock(&vibrator->lock);
+	vibrator->kicking = false;
+	if (vibrator->level && vibrator->vcc_on)
+		pwm_vibrator_start(vibrator);
+	mutex_unlock(&vibrator->lock);
 }
 
 static int pwm_vibrator_play_effect(struct input_dev *dev, void *data,
@@ -122,6 +164,7 @@ static void pwm_vibrator_close(struct input_dev *input)
 	struct pwm_vibrator *vibrator = input_get_drvdata(input);
 
 	cancel_work_sync(&vibrator->play_work);
+	cancel_delayed_work_sync(&vibrator->kick_work);
 	pwm_vibrator_stop(vibrator);
 }
 
@@ -156,6 +199,13 @@ static int pwm_vibrator_probe(struct platform_device *pdev)
 				     "Failed to request main pwm\n");
 
 	INIT_WORK(&vibrator->play_work, pwm_vibrator_play_work);
+	INIT_DELAYED_WORK(&vibrator->kick_work, pwm_vibrator_kick_work);
+	mutex_init(&vibrator->lock);
+	vibrator->centred = device_property_read_bool(&pdev->dev, "lge,centred-duty");
+	vibrator->steady_percent = 100;
+	device_property_read_u32(&pdev->dev, "lge,steady-percent", &vibrator->steady_percent);
+	device_property_read_u32(&pdev->dev, "lge,kick-ms", &vibrator->kick_ms);
+	vibrator->steady_percent = min(vibrator->steady_percent, 100U);
 
 	/* Sync up PWM state and ensure it is off. */
 	pwm_init_state(vibrator->pwm, &state);
@@ -231,6 +281,7 @@ static int pwm_vibrator_suspend(struct device *dev)
 	struct pwm_vibrator *vibrator = dev_get_drvdata(dev);
 
 	cancel_work_sync(&vibrator->play_work);
+	cancel_delayed_work_sync(&vibrator->kick_work);
 	if (vibrator->level)
 		pwm_vibrator_stop(vibrator);
 
