@@ -48,6 +48,13 @@ static void mdp5_plane_install_properties(struct drm_plane *plane,
 					   DRM_MODE_REFLECT_X |
 					   DRM_MODE_REFLECT_Y);
 	drm_plane_create_alpha_property(plane);
+	drm_plane_create_color_properties(plane,
+					  BIT(DRM_COLOR_YCBCR_BT601) |
+					  BIT(DRM_COLOR_YCBCR_BT709),
+					  BIT(DRM_COLOR_YCBCR_LIMITED_RANGE) |
+					  BIT(DRM_COLOR_YCBCR_FULL_RANGE),
+					  DRM_COLOR_YCBCR_BT601,
+					  DRM_COLOR_YCBCR_LIMITED_RANGE);
 	drm_plane_create_blend_mode_property(plane,
 			BIT(DRM_MODE_BLEND_PIXEL_NONE) |
 			BIT(DRM_MODE_BLEND_PREMULTI) |
@@ -740,6 +747,7 @@ struct phase_step {
 
 static void mdp5_hwpipe_mode_set(struct mdp5_kms *mdp5_kms,
 				 struct mdp5_hw_pipe *hwpipe,
+				 struct csc_cfg *csc,
 				 struct drm_framebuffer *fb,
 				 struct phase_step *step,
 				 struct pixel_ext *pe,
@@ -827,8 +835,7 @@ static void mdp5_hwpipe_mode_set(struct mdp5_kms *mdp5_kms,
 
 	if (hwpipe->caps & MDP_PIPE_CAP_CSC) {
 		if (MSM_FORMAT_IS_YUV(format))
-			csc_enable(mdp5_kms, pipe,
-					mdp_get_default_csc_cfg(CSC_YUV2RGB));
+			csc_enable(mdp5_kms, pipe, csc);
 		else
 			csc_disable(mdp5_kms, pipe);
 	}
@@ -858,6 +865,7 @@ static int mdp5_plane_mode_set(struct drm_plane *plane,
 	uint32_t src_x, src_y;
 	uint32_t src_w, src_h;
 	uint32_t src_img_w, src_img_h;
+	struct csc_cfg *csc;
 	int ret;
 
 	nplanes = fb->format->num_planes;
@@ -933,13 +941,14 @@ static int mdp5_plane_mode_set(struct drm_plane *plane,
 	hflip = !!(rotation & DRM_MODE_REFLECT_X);
 	vflip = !!(rotation & DRM_MODE_REFLECT_Y);
 
-	mdp5_hwpipe_mode_set(mdp5_kms, hwpipe, fb, &step, &pe,
+	csc = mdp_get_yuv2rgb_csc_cfg(pstate->color_encoding, pstate->color_range);
+	mdp5_hwpipe_mode_set(mdp5_kms, hwpipe, csc, fb, &step, &pe,
 			     config, hdecm, vdecm, hflip, vflip,
 			     crtc_x, crtc_y, crtc_w, crtc_h,
 			     src_img_w, src_img_h,
 			     src_x, src_y, src_w, src_h);
 	if (right_hwpipe)
-		mdp5_hwpipe_mode_set(mdp5_kms, right_hwpipe, fb, &step, &pe,
+		mdp5_hwpipe_mode_set(mdp5_kms, right_hwpipe, csc, fb, &step, &pe,
 				     config, hdecm, vdecm, hflip, vflip,
 				     crtc_x + crtc_w, crtc_y, crtc_w, crtc_h,
 				     src_img_w, src_img_h,

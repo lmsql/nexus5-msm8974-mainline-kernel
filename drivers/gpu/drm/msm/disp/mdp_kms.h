@@ -7,6 +7,8 @@
 #ifndef __MDP_KMS_H__
 #define __MDP_KMS_H__
 
+#include <drm/drm_color_mgmt.h>
+
 #include <linux/clk.h>
 #include <linux/platform_device.h>
 #include <linux/regulator/consumer.h>
@@ -122,5 +124,7 @@ struct csc_cfg {
 };
 
 struct csc_cfg *mdp_get_default_csc_cfg(enum csc_type);
+struct csc_cfg *mdp_get_yuv2rgb_csc_cfg(enum drm_color_encoding encoding,
+					enum drm_color_range range);
 
 #endif /* __MDP_KMS_H__ */

@@ -657,3 +657,54 @@ struct csc_cfg *mdp_get_default_csc_cfg(enum csc_type type)
 
 	return &csc_convert[type];
 }
+
+/* S2.9; BT.601 limited range is CSC_YUV2RGB above */
+enum { YUV_601_FULL, YUV_709_LIMITED, YUV_709_FULL };
+static struct csc_cfg csc_yuv2rgb[] = {
+	[YUV_601_FULL] = {
+		.type = CSC_YUV2RGB,
+		.matrix = {
+			0x0200, 0x0000, 0x02cd,
+			0x0200, 0xff50, 0xfe92,
+			0x0200, 0x038b, 0x0000
+		},
+		.pre_bias =	{ 0x0000, 0xff80, 0xff80 },
+		.post_bias =	{ 0x00, 0x00, 0x00 },
+		.pre_clamp =	{ 0x00, 0xff, 0x00, 0xff, 0x00, 0xff },
+		.post_clamp =	{ 0x00, 0xff, 0x00, 0xff, 0x00, 0xff },
+	},
+	[YUV_709_LIMITED] = {
+		.type = CSC_YUV2RGB,
+		.matrix = {
+			0x0254, 0x0000, 0x0395,
+			0x0254, 0xff93, 0xfeef,
+			0x0254, 0x0439, 0x0000
+		},
+		.pre_bias =	{ 0xfff0, 0xff80, 0xff80 },
+		.post_bias =	{ 0x00, 0x00, 0x00 },
+		.pre_clamp =	{ 0x00, 0xff, 0x00, 0xff, 0x00, 0xff },
+		.post_clamp =	{ 0x00, 0xff, 0x00, 0xff, 0x00, 0xff },
+	},
+	[YUV_709_FULL] = {
+		.type = CSC_YUV2RGB,
+		.matrix = {
+			0x0200, 0x0000, 0x0326,
+			0x0200, 0xffa0, 0xff10,
+			0x0200, 0x03b6, 0x0000
+		},
+		.pre_bias =	{ 0x0000, 0xff80, 0xff80 },
+		.post_bias =	{ 0x00, 0x00, 0x00 },
+		.pre_clamp =	{ 0x00, 0xff, 0x00, 0xff, 0x00, 0xff },
+		.post_clamp =	{ 0x00, 0xff, 0x00, 0xff, 0x00, 0xff },
+	},
+};
+
+struct csc_cfg *mdp_get_yuv2rgb_csc_cfg(enum drm_color_encoding encoding,
+					enum drm_color_range range)
+{
+	bool full = range == DRM_COLOR_YCBCR_FULL_RANGE;
+
+	if (encoding == DRM_COLOR_YCBCR_BT709)
+		return &csc_yuv2rgb[full ? YUV_709_FULL : YUV_709_LIMITED];
+	return full ? &csc_yuv2rgb[YUV_601_FULL] : &csc_convert[CSC_YUV2RGB];
+}
