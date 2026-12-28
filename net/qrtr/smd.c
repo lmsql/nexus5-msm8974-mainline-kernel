@@ -18,6 +18,9 @@ struct qrtr_smd_dev {
 	struct device *dev;
 };
 
+/* ordered: a service may leave right after it came */
+static struct workqueue_struct *qrtr_bus_wq;
+
 struct qrtr_new_server {
 	struct qrtr_smd_dev *parent;
 	unsigned int node;
@@ -125,15 +128,17 @@ static void qcom_smd_qrtr_add_device_worker(struct work_struct *work)
 	int ret;
 
 	qdev = kzalloc(sizeof(*qdev), GFP_KERNEL);
-	if (!qdev)
+	if (!qdev) {
+		kfree(new_server);
 		return;
+	}
 
 	qdev->node = new_server->node;
 	qdev->port = new_server->port;
 	qdev->service = new_server->service;
 	qdev->instance = new_server->instance;
 
-	devm_kfree(qsdev->dev, new_server);
+	kfree(new_server);
 
 	dev_set_name(&qdev->dev, "%d-%d", qdev->node, qdev->port);
 
@@ -156,7 +161,7 @@ static void qcom_smd_qrtr_del_device_worker(struct work_struct *work)
 	struct device *dev = device_find_child(qsdev->dev, &del_server->port,
 					       qcom_smd_qrtr_match_device_by_port);
 
-	devm_kfree(qsdev->dev, del_server);
+	kfree(del_server);
 
 	if (dev)
 		device_unregister(dev);
@@ -168,7 +173,7 @@ static int qcom_smd_qrtr_add_device(struct qrtr_endpoint *parent, unsigned int n
 	struct qrtr_smd_dev *qsdev = container_of(parent, struct qrtr_smd_dev, ep);
 	struct qrtr_new_server *new_server;
 
-	new_server = devm_kzalloc(qsdev->dev, sizeof(struct qrtr_new_server), GFP_KERNEL);
+	new_server = kzalloc(sizeof(*new_server), GFP_ATOMIC);
 	if (!new_server)
 		return -ENOMEM;
 
@@ -179,7 +184,7 @@ static int qcom_smd_qrtr_add_device(struct qrtr_endpoint *parent, unsigned int n
 	new_server->instance = instance;
 
 	INIT_WORK(&new_server->work, qcom_smd_qrtr_add_device_worker);
-	schedule_work(&new_server->work);
+	queue_work(qrtr_bus_wq, &new_server->work);
 
 	return 0;
 }
@@ -189,7 +194,7 @@ static int qcom_smd_qrtr_del_device(struct qrtr_endpoint *parent, unsigned int p
 	struct qrtr_smd_dev *qsdev = container_of(parent, struct qrtr_smd_dev, ep);
 	struct qrtr_del_server *del_server;
 
-	del_server = devm_kzalloc(qsdev->dev, sizeof(struct qrtr_del_server), GFP_KERNEL);
+	del_server = kzalloc(sizeof(*del_server), GFP_ATOMIC);
 	if (!del_server)
 		return -ENOMEM;
 
@@ -197,7 +202,7 @@ static int qcom_smd_qrtr_del_device(struct qrtr_endpoint *parent, unsigned int p
 	del_server->port = port;
 
 	INIT_WORK(&del_server->work, qcom_smd_qrtr_del_device_worker);
-	schedule_work(&del_server->work);
+	queue_work(qrtr_bus_wq, &del_server->work);
 
 	return 0;
 }
@@ -279,9 +284,10 @@ static void qcom_smd_qrtr_remove(struct rpmsg_device *rpdev)
 {
 	struct qrtr_smd_dev *qsdev = dev_get_drvdata(&rpdev->dev);
 
-	device_for_each_child(qsdev->dev, NULL, qcom_smd_qrtr_device_unregister);
-
 	qrtr_endpoint_unregister(&qsdev->ep);
+	flush_workqueue(qrtr_bus_wq);
+
+	device_for_each_child(qsdev->dev, NULL, qcom_smd_qrtr_device_unregister);
 
 	dev_set_drvdata(&rpdev->dev, NULL);
 }
@@ -305,19 +311,32 @@ static int __init qcom_smd_qrtr_init(void)
 {
 	int ret;
 
-	ret = bus_register(&qrtr_bus);
-	if (!ret)
-		ret = register_rpmsg_driver(&qcom_smd_qrtr_driver);
-	else
-		bus_unregister(&qrtr_bus);
+	qrtr_bus_wq = alloc_ordered_workqueue("qrtr_bus", 0);
+	if (!qrtr_bus_wq)
+		return -ENOMEM;
 
+	ret = bus_register(&qrtr_bus);
+	if (ret)
+		goto err_wq;
+
+	ret = register_rpmsg_driver(&qcom_smd_qrtr_driver);
+	if (ret)
+		goto err_bus;
+
+	return 0;
+
+err_bus:
+	bus_unregister(&qrtr_bus);
+err_wq:
+	destroy_workqueue(qrtr_bus_wq);
 	return ret;
 }
 
 static void __exit qcom_smd_qrtr_exit(void)
 {
-	bus_unregister(&qrtr_bus);
 	unregister_rpmsg_driver(&qcom_smd_qrtr_driver);
+	bus_unregister(&qrtr_bus);
+	destroy_workqueue(qrtr_bus_wq);
 }
 
 subsys_initcall(qcom_smd_qrtr_init);
