@@ -4733,7 +4733,11 @@ int xfrm_migrate(const struct xfrm_selector *sel, u8 dir, u8 type,
 		if ((x = xfrm_migrate_state_find(mp, net, if_id))) {
 			x_cur[nx_cur] = x;
 			nx_cur++;
-			mp->encap = encap;
+			/* Without the attribute keep what the state has:
+			 * Android moves a tunnel and never names the
+			 * encapsulation again.
+			 */
+			mp->encap = encap ? encap : x->encap;
 			mp->xuo = xuo;
 			xfrm_migrate_copy_old(x, mp);
 
