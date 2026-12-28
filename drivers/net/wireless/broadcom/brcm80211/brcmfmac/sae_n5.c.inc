@@ -65,6 +65,7 @@ struct brcmf_sae {
 	u8 bssid[ETH_ALEN], ssid[IEEE80211_MAX_SSID_LEN];
 	u8 *ie;
 	bool asked, auth_ok;
+	bool confirm;			/* the AP has answered our Confirm */
 	u32 seen;			/* frames taken from the ring */
 	u8 *tx;				/* last auth frame from user space */
 	size_t tx_len;
@@ -185,6 +186,7 @@ static void sae_reset(struct brcmf_sae *s)
 	s->rejoin = false;
 	s->asked = false;
 	s->auth_ok = false;
+	s->confirm = false;
 	kfree(s->ie);
 	kfree(s->tx);
 	s->ie = NULL;
@@ -192,11 +194,29 @@ static void sae_reset(struct brcmf_sae *s)
 	s->tx_len = 0;
 }
 
-static void sae_fail(struct brcmf_sae *s)
+static void sae_fail(struct brcmf_sae *s, u16 status)
 {
+	struct brcmf_if *ifp = s->ifp;
+
 	sae_reset(s);
-	set_bit(BRCMF_VIF_STATUS_CONNECTING, &s->ifp->vif->sme_state);
-	brcmf_bss_connect_done(s->cfg, s->ifp->ndev, NULL, false);
+	clear_bit(BRCMF_VIF_STATUS_EAP_SUCCESS, &ifp->vif->sme_state);
+	clear_bit(BRCMF_VIF_STATUS_ASSOC_SUCCESS, &ifp->vif->sme_state);
+	clear_bit(BRCMF_VIF_STATUS_CONNECTING, &ifp->vif->sme_state);
+	cfg80211_connect_result(ifp->ndev, s->bssid, NULL, 0, NULL, 0, status, GFP_KERNEL);
+}
+
+/*
+ * A wrong password shows only in the second step: the Confirm of one side does not fit. Android asks for the
+ * password again on "challenge failure" (or "unspecified failure") and otherwise just tries once more, so a
+ * refusal before that step must not look like one.
+ */
+static u16 sae_fail_status(struct brcmf_sae *s, u16 status)
+{
+	if (s->confirm)
+		return WLAN_STATUS_CHALLENGE_FAIL;
+	if (status == WLAN_STATUS_UNSPECIFIED_FAILURE || status == WLAN_STATUS_CHALLENGE_FAIL)
+		return WLAN_STATUS_AUTH_TIMEOUT;
+	return status;
 }
 
 static int sae_join(struct brcmf_sae *s)
@@ -267,6 +287,8 @@ static void sae_receive(struct brcmf_sae *s)
 		brcmf_info("SAE: received seq %d status %d, %d bytes\n",
 			   le16_to_cpu(mgmt->u.auth.auth_transaction),
 			   le16_to_cpu(mgmt->u.auth.status_code), len);
+		if (le16_to_cpu(mgmt->u.auth.auth_transaction) == 2)
+			s->confirm = true;
 		s->tx_count = SAE_MAX_TX;	/* answered: do not repeat our frame */
 		s->deadline = jiffies + msecs_to_jiffies(SAE_TIMEOUT_MS);
 		cfg80211_rx_mgmt(&s->ifp->vif->wdev, s->chan->center_freq, 0, (u8 *)mgmt, len,
@@ -317,12 +339,12 @@ static void brcmf_sae_work(struct work_struct *w)
 			sae_receive(s);
 		if (time_after(jiffies, s->deadline)) {
 			brcmf_info("SAE: timeout\n");
-			sae_fail(s);
+			sae_fail(s, WLAN_STATUS_AUTH_TIMEOUT);
 		}
 	} else if (s->state == SAE_JOIN && s->rejoin) {
 		brcmf_info("SAE: join again, try %d\n", s->joins + 1);
 		if (sae_join(s))
-			sae_fail(s);
+			sae_fail(s, WLAN_STATUS_AUTH_TIMEOUT);
 	}
 	if (s->state == SAE_AUTH)
 		schedule_delayed_work(&s->work, msecs_to_jiffies(SAE_POLL_MS));
@@ -440,6 +462,7 @@ static int brcmf_sae_connect(struct wiphy *wiphy, struct net_device *ndev, struc
 		goto out;
 	s->seen = 0;
 	s->have_seq = false;
+	s->confirm = false;
 	s->state = SAE_AUTH;
 	set_bit(BRCMF_SCAN_STATUS_SUPPRESS, &cfg->scan_status);
 	brcmf_fil_bsscfg_int_set(ifp, "sendup_mgmt", 1);
@@ -536,7 +559,7 @@ static void sae_finish(struct brcmf_sae *s, const u8 *pmkid)
 		err = sae_join(s);
 	brcmf_info("SAE: accepted, associating (%d)\n", err);
 	if (err)
-		sae_fail(s);
+		sae_fail(s, WLAN_STATUS_AUTH_TIMEOUT);
 }
 
 static int brcmf_sae_external_auth(struct wiphy *wiphy, struct net_device *ndev,
@@ -549,7 +572,7 @@ static int brcmf_sae_external_auth(struct wiphy *wiphy, struct net_device *ndev,
 	if (s->state == SAE_AUTH) {
 		if (params->status != WLAN_STATUS_SUCCESS) {
 			brcmf_info("SAE: user space reports status %d\n", params->status);
-			sae_fail(s);
+			sae_fail(s, sae_fail_status(s, params->status));
 		} else {
 			s->auth_ok = true;	/* the PMKID may follow in set_pmksa */
 			if (params->pmkid)
