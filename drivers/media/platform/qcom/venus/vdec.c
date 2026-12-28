@@ -4,6 +4,7 @@
  * Copyright (C) 2017 Linaro Ltd.
  */
 #include <linux/clk.h>
+#include <linux/delay.h>
 #include <linux/module.h>
 #include <linux/platform_device.h>
 #include <linux/pm_runtime.h>
@@ -1037,6 +1038,34 @@ static int vdec_verify_conf(struct venus_inst *inst)
 	return 0;
 }
 
+static void vdec_event_change(struct venus_inst *inst,
+			      struct hfi_event_data *ev_data, bool sufficient);
+
+/* inst->lock for those who wait for answers of the firmware, see vdec_event_change_locked() */
+static void vdec_fw_lock(struct venus_inst *inst)
+{
+	mutex_lock(&inst->lock);
+	spin_lock(&inst->event_lock);
+	inst->fw_wait = true;
+	spin_unlock(&inst->event_lock);
+}
+
+static void vdec_fw_unlock(struct venus_inst *inst)
+{
+	bool pending;
+
+	spin_lock(&inst->event_lock);
+	inst->fw_wait = false;
+	pending = inst->event_pending;
+	inst->event_pending = false;
+	spin_unlock(&inst->event_lock);
+
+	if (pending && inst->codec_state != VENUS_DEC_STATE_DEINIT)
+		vdec_event_change(inst, &inst->event_data, inst->event_sufficient);
+
+	mutex_unlock(&inst->lock);
+}
+
 static int vdec_start_capture(struct venus_inst *inst)
 {
 	int ret;
@@ -1187,7 +1216,7 @@ static int vdec_start_streaming(struct vb2_queue *q, unsigned int count)
 	struct venus_inst *inst = vb2_get_drv_priv(q);
 	int ret;
 
-	mutex_lock(&inst->lock);
+	vdec_fw_lock(inst);
 
 	if (q->type == V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE) {
 		ret = vdec_start_capture(inst);
@@ -1210,14 +1239,14 @@ static int vdec_start_streaming(struct vb2_queue *q, unsigned int count)
 	if (ret)
 		goto error;
 
-	mutex_unlock(&inst->lock);
+	vdec_fw_unlock(inst);
 	return 0;
 
 put_power:
 	vdec_pm_put(inst, false);
 error:
 	venus_helper_buffers_done(inst, q->type, VB2_BUF_STATE_QUEUED);
-	mutex_unlock(&inst->lock);
+	vdec_fw_unlock(inst);
 	return ret;
 }
 
@@ -1258,9 +1287,29 @@ static int vdec_stop_capture(struct venus_inst *inst)
 	return ret;
 }
 
+/*
+ * The VP8 decoder of the MSM8974 firmware never answers a flush that reaches it between the first
+ * header and the event about it, and nothing else afterwards. The event takes a few milliseconds.
+ */
+static void vdec_wait_first_header(struct venus_inst *inst)
+{
+	int i;
+
+	if (inst->core->res->hfi_version != HFI_VERSION_1XX ||
+	    inst->hfi_codec != HFI_VIDEO_CODEC_VP8 ||
+	    inst->codec_state != VENUS_DEC_STATE_INIT ||
+	    !v4l2_m2m_num_src_bufs_ready(inst->m2m_ctx))
+		return;
+
+	for (i = 0; i < 100 && !READ_ONCE(inst->event_pending); i++)
+		usleep_range(1000, 1200);
+}
+
 static int vdec_stop_output(struct venus_inst *inst)
 {
 	int ret = 0;
+
+	vdec_wait_first_header(inst);
 
 	switch (inst->codec_state) {
 	case VENUS_DEC_STATE_DECODING:
@@ -1288,7 +1337,7 @@ static void vdec_stop_streaming(struct vb2_queue *q)
 
 	vdec_pm_get_put(inst);
 
-	mutex_lock(&inst->lock);
+	vdec_fw_lock(inst);
 
 	if (q->type == V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE)
 		ret = vdec_stop_capture(inst);
@@ -1308,7 +1357,7 @@ static void vdec_stop_streaming(struct vb2_queue *q)
 		inst->streamon_cap = 0;
 
 unlock:
-	mutex_unlock(&inst->lock);
+	vdec_fw_unlock(inst);
 }
 
 static void vdec_session_release(struct venus_inst *inst)
@@ -1318,10 +1367,12 @@ static void vdec_session_release(struct venus_inst *inst)
 
 	vdec_pm_get(inst);
 
-	mutex_lock(&inst->lock);
+	vdec_fw_lock(inst);
 	inst->codec_state = VENUS_DEC_STATE_DEINIT;
 
 	ret = hfi_session_stop(inst);
+	if (ret == -ETIMEDOUT)
+		inst->fw_silent = true;
 	abort = (ret && ret != -EINVAL) ? 1 : 0;
 	ret = hfi_session_unload_res(inst);
 	abort = (ret && ret != -EINVAL) ? 1 : 0;
@@ -1330,18 +1381,27 @@ static void vdec_session_release(struct venus_inst *inst)
 	ret = venus_helper_intbufs_free(inst);
 	abort = (ret && ret != -EINVAL) ? 1 : 0;
 	ret = hfi_session_deinit(inst);
+	if (ret == -ETIMEDOUT)
+		inst->fw_silent = true;
 	abort = (ret && ret != -EINVAL) ? 1 : 0;
 
 	if (inst->session_error || test_bit(0, &core->sys_error))
 		abort = 1;
 
-	if (abort)
+	if (abort && !inst->fw_silent)
 		hfi_session_abort(inst);
 
 	venus_helper_free_dpb_bufs(inst);
 	venus_pm_load_scale(inst);
 	INIT_LIST_HEAD(&inst->registeredbufs);
-	mutex_unlock(&inst->lock);
+	vdec_fw_unlock(inst);
+
+	/* It does not answer and will not take a new session either: start it again */
+	if (inst->fw_silent && !test_bit(0, &core->sys_error)) {
+		dev_err(core->dev_dec, "no answer to stop, restart of the firmware\n");
+		core->core_ops->event_notify(core, EVT_SYS_WATCHDOG_TIMEOUT);
+	}
+	inst->fw_silent = false;
 
 	venus_pm_release_core(inst);
 	vdec_pm_put(inst, false);
@@ -1485,8 +1545,6 @@ static void vdec_event_change(struct venus_inst *inst,
 	struct device *dev = inst->core->dev_dec;
 	struct v4l2_format format = {};
 
-	mutex_lock(&inst->lock);
-
 	format.type = V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE;
 	format.fmt.pix_mp.pixelformat = inst->fmt_cap->pixfmt;
 	format.fmt.pix_mp.width = ev_data->width;
@@ -1566,7 +1624,34 @@ static void vdec_event_change(struct venus_inst *inst,
 	inst->reconfig = true;
 	v4l2_event_queue_fh(&inst->fh, &ev);
 	wake_up(&inst->reconf_wait);
+}
 
+/*
+ * The interrupt thread brings both the change of the sequence, which needs inst->lock, and the
+ * answers of the firmware, for which others wait with inst->lock held. Whoever waits says so with
+ * vdec_fw_lock(), then the change is put aside for vdec_fw_unlock(). Without that a stream stopped
+ * while the firmware reads its first header waits for its answer until the timeout.
+ */
+static void vdec_event_change_locked(struct venus_inst *inst,
+				     struct hfi_event_data *ev_data, bool sufficient)
+{
+	for (;;) {
+		spin_lock(&inst->event_lock);
+		if (inst->fw_wait) {
+			inst->event_data = *ev_data;
+			inst->event_sufficient = sufficient;
+			inst->event_pending = true;
+			spin_unlock(&inst->event_lock);
+			return;
+		}
+		spin_unlock(&inst->event_lock);
+
+		if (mutex_trylock(&inst->lock))
+			break;
+		usleep_range(50, 100);
+	}
+
+	vdec_event_change(inst, ev_data, sufficient);
 	mutex_unlock(&inst->lock);
 }
 
@@ -1587,10 +1672,10 @@ static void vdec_event_notify(struct venus_inst *inst, u32 event,
 	case EVT_SYS_EVENT_CHANGE:
 		switch (data->event_type) {
 		case HFI_EVENT_DATA_SEQUENCE_CHANGED_SUFFICIENT_BUF_RESOURCES:
-			vdec_event_change(inst, data, true);
+			vdec_event_change_locked(inst, data, true);
 			break;
 		case HFI_EVENT_DATA_SEQUENCE_CHANGED_INSUFFICIENT_BUF_RESOURCES:
-			vdec_event_change(inst, data, false);
+			vdec_event_change_locked(inst, data, false);
 			break;
 		case HFI_EVENT_RELEASE_BUFFER_REFERENCE:
 			venus_helper_release_buf_ref(inst, data->tag);
@@ -1694,6 +1779,7 @@ static int vdec_open(struct file *file)
 	INIT_LIST_HEAD(&inst->internalbufs);
 	INIT_LIST_HEAD(&inst->list);
 	mutex_init(&inst->lock);
+	spin_lock_init(&inst->event_lock);
 	mutex_init(&inst->ctx_q_lock);
 
 	inst->core = core;

@@ -468,6 +468,12 @@ enum venus_inst_modes {
 struct venus_inst {
 	struct list_head list;
 	struct mutex lock;
+	spinlock_t event_lock;
+	bool fw_wait;
+	bool event_pending;
+	bool event_sufficient;
+	bool fw_silent;
+	struct hfi_event_data event_data;
 	struct venus_core *core;
 	struct clock_data clk_data;
 	struct list_head dpbbufs;
