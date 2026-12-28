@@ -76,7 +76,8 @@ static int vb2_dma_sg_alloc_compacted(struct vb2_dma_sg_buf *buf,
 		pages = NULL;
 		while (!pages) {
 			pages = alloc_pages(GFP_KERNEL | __GFP_ZERO |
-					__GFP_NOWARN | gfp_flags, order);
+					__GFP_NOWARN | gfp_flags |
+					    (order ? __GFP_NORETRY : 0), order);
 			if (pages)
 				break;
 
