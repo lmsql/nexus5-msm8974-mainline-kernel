@@ -122,6 +122,13 @@ static int ci_hdrc_msm_notify_event(struct ci_hdrc *ci, unsigned event)
 				 HSPHY_SESS_VLD_CTRL);
 
 		}
+		/* what is at the other end? asked once per plug */
+		if (ci->role == CI_ROLE_GADGET && ci->vbus_active)
+			phy_notify_connect(ci->phy, 0);
+		break;
+	case CI_HDRC_CONTROLLER_VBUS_EVENT:
+		if (!ci->vbus_active)
+			phy_notify_disconnect(ci->phy, 0);
 		break;
 	case CI_HDRC_CONTROLLER_STOPPED_EVENT:
 		dev_dbg(dev, "CI_HDRC_CONTROLLER_STOPPED_EVENT received\n");

@@ -147,6 +147,13 @@
 		omit-battery-class;
 		monitored-battery = <&n5_battery>;
 
+		/* stock's wall charger steps and battery temperature rules */
+		lge,hammerhead-charging;
+		io-channels = <&pm8941_vadc VADC_USBIN>;
+		io-channel-names = "vbus";
+		/* the bypass of the over-voltage switch, only to feed the cable */
+		otg-gpios = <&pm8941_gpios 35 GPIO_ACTIVE_HIGH>;
+
 		usb_otg_vbus: usb-otg-vbus { };
 	};
 
@@ -579,12 +586,6 @@
 		power-source = <PM8941_GPIO_S3>;
 	};
 
-	otg-hog {
-		gpio-hog;
-		gpios = <35 GPIO_ACTIVE_HIGH>;
-		output-high;
-		line-name = "otg-gpio";
-	};
 };
 
 &pm8941_lpg {
@@ -1017,6 +1018,7 @@
 	v3p3-supply = <&pm8941_l24>;
 
 	qcom,init-seq = /bits/ 8 <0x1 0x64>;
+	qcom,charger-detection;
 };
 
 /*
@@ -1280,6 +1282,12 @@
 	};
 };
 &pm8941_vadc {
+	/* the voltage of the USB cable, behind a 1:20 divider */
+	channel@0 {
+		reg = <VADC_USBIN>;
+		qcom,pre-scaling = <1 20>;
+	};
+
 	/* battery thermistor: the pull-up is slow, as in the vendor kernel */
 	channel@30 {
 		qcom,ratiometric;

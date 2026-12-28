@@ -18,6 +18,9 @@
 #include <linux/workqueue.h>
 #include <linux/i2c.h>
 #include <linux/extcon-provider.h>
+#include <linux/alarmtimer.h>
+#include <linux/gpio/consumer.h>
+#include <linux/iio/consumer.h>
 
 #define	BQ24190_MANUFACTURER	"Texas Instruments"
 
@@ -244,7 +247,28 @@ struct bq24190_dev_info {
 	u8				f_reg;
 	u8				ss_reg;
 	const struct bq24190_chip_info	*info;
+
+	/* n5: stock's charging rules, see bq24190_n5_work() */
+	bool				n5;
+	struct iio_channel		*vbus;
+	struct delayed_work		n5_work;
+	struct alarm			n5_alarm;
+	int				n5_zone;
+	int				n5_type;	/* -1: nothing connected */
+	int				n5_step;
+	int				n5_collapsed;
+	bool				n5_trying;
+	bool				n5_high;
+	int				n5_iin;
+	int				n5_ichg;
+	int				n5_vreg;
+	int				n5_vin;
+	int				n5_input_max;
+	struct gpio_desc		*otg_gpio;	/* past the over-voltage switch */
 };
+
+enum { N5_NORMAL, N5_WARM, N5_HOT, N5_COLD };
+static void bq24190_n5_kick(struct bq24190_dev_info *bdi, unsigned int ms);
 
 struct bq24190_chip_info {
 	int ichg_array_size;
@@ -559,6 +583,9 @@ static int bq24190_set_otg_vbus(struct bq24190_dev_info *bdi, bool enable)
 					 BQ24190_REG_POC_CHG_CONFIG_OTG);
 	else
 		ret = bq24190_charger_set_charge_type(bdi, &val);
+	/* as stock: the pin is up only while the phone feeds the cable */
+	if (ret >= 0 || !enable)
+		gpiod_set_value_cansleep(bdi->otg_gpio, enable);
 
 	pm_runtime_put_autosuspend(bdi->dev);
 
@@ -764,6 +791,15 @@ static int bq24190_set_config(struct bq24190_dev_info *bdi)
 				 BQ24190_REG_CTTC_WATCHDOG_SHIFT, 0);
 	if (ret < 0)
 		return ret;
+
+	if (bdi->n5) {
+		/* 1.0 A for a device on the cable, as stock, not 1.5 */
+		ret = bq24190_write_mask(bdi, BQ24190_REG_POC,
+					 BQ24190_REG_POC_BOOST_LIM_MASK,
+					 BQ24190_REG_POC_BOOST_LIM_SHIFT, 0);
+		if (ret < 0)
+			return ret;
+	}
 
 	if (bdi->sys_min) {
 		v = bdi->sys_min / 100 - 30; // manual section 9.5.1.2, table 9
@@ -1031,7 +1067,11 @@ static int bq24190_charger_get_health(struct bq24190_dev_info *bdi,
 	v = bdi->f_reg;
 	mutex_unlock(&bdi->f_reg_lock);
 
-	if (v & bdi->info->ntc_fault_mask) {
+	if (bdi->n5_zone == N5_WARM || bdi->n5_zone == N5_HOT) {
+		health = POWER_SUPPLY_HEALTH_OVERHEAT;
+	} else if (bdi->n5_zone == N5_COLD) {
+		health = POWER_SUPPLY_HEALTH_COLD;
+	} else if (v & bdi->info->ntc_fault_mask) {
 		health = bdi->info->get_ntc_status(v);
 	} else if (v & BQ24190_REG_F_BAT_FAULT_MASK) {
 		health = POWER_SUPPLY_HEALTH_OVERVOLTAGE;
@@ -1447,10 +1487,249 @@ static void bq24190_input_current_limit_work(struct work_struct *work)
 	power_supply_changed(bdi->charger);
 }
 
+/*
+ * n5: the rules of the vendor kernel (bq24192_charger.c, battery_temp_ctrl.c
+ * and msm8974-hammerhead-pm.dtsi).
+ *
+ * Wall charger: 1200 mA from the wall and 1024 mA into the battery; if VBUS
+ * stays above 4.65 V then 2000 and 1536 mA, and one step back if it does not
+ * hold. Above 4.25 V of battery voltage 1024 mA, until it is below 4.15 V.
+ * Battery temperature: from 44.8 C 512 mA and 4.1 V, from 54.8 C no charging,
+ * both until it is below 42.8 C. Below -10.2 C no charging, until -5.2 C.
+ * From 48 C no more than 500 mA from the cable, until 46 C; from 55 C 100 mA,
+ * until 50 C (thermal-engine-8974.conf, battery_monitor; the unit there is
+ * read as a thousandth of 0.1 C and not proven, the rule only takes away).
+ *
+ * The vendor kernel has the PMIC watch the thresholds. Here an alarm that also
+ * wakes the sleeping phone looks at them while a charger is connected.
+ */
+static const struct { int iin, ichg; } bq24190_n5_steps[] = {
+	{ 1200000, 1024000 },
+	{ 2000000, 1536000 },
+};
+
+static void bq24190_n5_kick(struct bq24190_dev_info *bdi, unsigned int ms)
+{
+	if (!bdi->n5 || !bdi->initialized)
+		return;
+	pm_wakeup_event(bdi->dev, ms + 500);
+	mod_delayed_work(system_freezable_wq, &bdi->n5_work,
+			 msecs_to_jiffies(ms));
+}
+
+static void bq24190_n5_alarm(struct alarm *alarm, ktime_t now)
+{
+	bq24190_n5_kick(container_of(alarm, struct bq24190_dev_info, n5_alarm), 0);
+}
+
+static int bq24190_n5_next_zone(int zone, int temp)
+{
+	if (temp >= 548 || (zone == N5_HOT && temp > 428))
+		return N5_HOT;
+	if (temp >= 448 || (zone == N5_WARM && temp > 428))
+		return N5_WARM;
+	if (temp <= -102 || (zone == N5_COLD && temp < -52))
+		return N5_COLD;
+	return N5_NORMAL;
+}
+
+static int bq24190_n5_next_input_max(int max, int temp)
+{
+	if (temp >= 550 || (max == 100000 && temp > 500))
+		return 100000;
+	if (temp >= 480 || (max <= 500000 && temp > 460))
+		return 500000;
+	return 3000000;
+}
+
+static int bq24190_n5_apply(struct bq24190_dev_info *bdi, int iin, int ichg,
+			    int vreg, int vin)
+{
+	union power_supply_propval val;
+	int ret;
+
+	/* less first: current down before the input limit goes up */
+	ret = bq24190_set_field_val(bdi, BQ24190_REG_CCC,
+			BQ24190_REG_CCC_ICHG_MASK, BQ24190_REG_CCC_ICHG_SHIFT,
+			bq24190_ccc_ichg_values, bdi->info->ichg_array_size, ichg);
+	if (ret < 0)
+		return ret;
+	bdi->ichg = ichg;	/* what a resume writes again */
+	ret = bq24190_set_field_val(bdi, BQ24190_REG_CVC,
+			BQ24190_REG_CVC_VREG_MASK, BQ24190_REG_CVC_VREG_SHIFT,
+			bq24190_cvc_vreg_values,
+			ARRAY_SIZE(bq24190_cvc_vreg_values), vreg);
+	if (ret < 0)
+		return ret;
+	bdi->vreg = vreg;
+	ret = bq24190_write_mask(bdi, BQ24190_REG_ISC,
+			BQ24190_REG_ISC_VINDPM_MASK,
+			BQ24190_REG_ISC_VINDPM_SHIFT, (vin - 3880) / 80);
+	if (ret < 0)
+		return ret;
+	val.intval = iin;
+	return bq24190_charger_set_iinlimit(bdi, &val);
+}
+
+static void bq24190_n5_work(struct work_struct *work)
+{
+	struct bq24190_dev_info *bdi = container_of(work, struct bq24190_dev_info,
+						    n5_work.work);
+	int zone = bdi->n5_zone, iin = 500000, ichg = 1500000, vin = 4600;
+	int vreg = bdi->vreg_max, type = -1, vbat = 0, temp = 0, vbus = 0;
+	bool have_temp = false, online = false, done = false;
+	union power_supply_propval val;
+	struct power_supply *bat;
+	unsigned int again = 0;
+	int ret;
+
+	ret = pm_runtime_resume_and_get(bdi->dev);
+	if (ret < 0) {
+		dev_warn(bdi->dev, "n5: no access to the chip: %d\n", ret);
+		alarm_start_timer(&bdi->n5_alarm, ktime_set(30, 0), true);
+		return;
+	}
+
+	if (!bq24190_charger_get_online(bdi, &val))
+		online = val.intval && !bdi->otg_vbus_enabled;
+	if (online) {
+		type = POWER_SUPPLY_USB_TYPE_UNKNOWN;
+		if (!power_supply_get_property_from_supplier(bdi->charger,
+				POWER_SUPPLY_PROP_ONLINE, &val) && val.intval) {
+			if (!power_supply_get_property_from_supplier(bdi->charger,
+					POWER_SUPPLY_PROP_USB_TYPE, &val))
+				type = val.intval;
+			if (!power_supply_get_property_from_supplier(bdi->charger,
+					POWER_SUPPLY_PROP_CURRENT_MAX, &val) &&
+			    val.intval >= 100000)
+				iin = val.intval;
+		}
+	}
+
+	bat = power_supply_get_by_name("battery");
+	if (bat) {
+		if (!power_supply_get_property(bat, POWER_SUPPLY_PROP_TEMP, &val)) {
+			temp = val.intval;
+			have_temp = true;
+		}
+		if (!power_supply_get_property(bat, POWER_SUPPLY_PROP_VOLTAGE_NOW, &val))
+			vbat = val.intval / 1000;
+		power_supply_put(bat);
+	}
+
+	if (type != bdi->n5_type) {
+		/* gone in the middle of the higher step: it was too much */
+		if (type < 0 && bdi->n5_trying && bdi->n5_step > 0)
+			bdi->n5_collapsed++;
+		bdi->n5_trying = type == POWER_SUPPLY_USB_TYPE_DCP;
+		bdi->n5_step = 0;
+		bdi->n5_high = false;
+		bdi->n5_type = type;
+		if (bdi->n5_trying)
+			again = 200;
+	} else if (bdi->n5_trying) {
+		if (!bdi->vbus || iio_read_channel_processed(bdi->vbus, &vbus) < 0)
+			vbus = 0;
+		vbus /= 1000;
+		if (vbus > 4650 && !bdi->n5_step && bdi->n5_collapsed < 2) {
+			bdi->n5_step = 1;
+			again = 500;
+		} else {
+			if (vbus <= 4650)
+				bdi->n5_step = 0;
+			bdi->n5_trying = false;
+			bdi->n5_collapsed = 0;
+		}
+	}
+
+	if (type == POWER_SUPPLY_USB_TYPE_DCP) {
+		iin = bq24190_n5_steps[bdi->n5_step].iin;
+		ichg = bq24190_n5_steps[bdi->n5_step].ichg;
+		if (bdi->n5_trying)
+			vin = 4650 - 2 * 80;
+		if (vbat >= 4250)
+			bdi->n5_high = true;
+		else if (vbat && vbat <= 4150)
+			bdi->n5_high = false;
+		if (bdi->n5_high)
+			ichg = min(ichg, 1024000);
+	}
+
+	if (!online)
+		zone = N5_NORMAL;
+	else if (have_temp)
+		zone = bq24190_n5_next_zone(zone, temp);
+	if (!online)
+		bdi->n5_input_max = 3000000;
+	else if (have_temp)
+		bdi->n5_input_max = bq24190_n5_next_input_max(bdi->n5_input_max, temp);
+	iin = min(iin, bdi->n5_input_max);
+	if (zone == N5_WARM)
+		vreg = 4100000;
+	/* no reading is no permission for more */
+	if (zone != N5_NORMAL || (online && !have_temp))
+		ichg = min(ichg, 512000);
+
+	/* unplugged, the chip forgets the input limit by itself */
+	ret = bq24190_n5_apply(bdi, iin, ichg, vreg, vin);
+	if (!ret && (zone == N5_HOT || zone == N5_COLD) !=
+		    (bdi->charge_type == POWER_SUPPLY_CHARGE_TYPE_NONE)) {
+		val.intval = zone == N5_HOT || zone == N5_COLD ?
+			     POWER_SUPPLY_CHARGE_TYPE_NONE :
+			     POWER_SUPPLY_CHARGE_TYPE_FAST;
+		ret = bq24190_charger_set_charge_type(bdi, &val);
+	}
+	if (ret < 0) {
+		dev_err(bdi->dev, "n5: limits not written: %d\n", ret);
+		again = 1000;
+	}
+	if (!bq24190_charger_get_status(bdi, &val))
+		done = val.intval == POWER_SUPPLY_STATUS_FULL;
+
+	if (zone != bdi->n5_zone || iin != bdi->n5_iin || ichg != bdi->n5_ichg ||
+	    vreg != bdi->n5_vreg || vin != bdi->n5_vin) {
+		dev_info(bdi->dev,
+			 "n5: port %d zone %d input %d battery %d mA to %d mV, vin %d (vbus %d vbat %d temp %d%s)\n",
+			 type, zone, iin / 1000, ichg / 1000, vreg / 1000, vin,
+			 vbus, vbat, temp, have_temp ? "" : "?");
+		bdi->n5_zone = zone;
+		bdi->n5_iin = iin;
+		bdi->n5_ichg = ichg;
+		bdi->n5_vreg = vreg;
+		bdi->n5_vin = vin;
+		power_supply_changed(bdi->charger);
+	}
+
+	if (again)
+		bq24190_n5_kick(bdi, again);
+	if (!online)
+		alarm_try_to_cancel(&bdi->n5_alarm);
+	else
+		alarm_start_timer(&bdi->n5_alarm, ktime_set(
+			done ? 300 : !have_temp || temp > 400 || temp < 0 ? 15 : 30, 0), true);
+
+	pm_runtime_put_autosuspend(bdi->dev);
+}
+
+static void bq24190_n5_stop(void *data)
+{
+	struct bq24190_dev_info *bdi = data;
+
+	bdi->n5 = false;
+	alarm_cancel(&bdi->n5_alarm);
+	cancel_delayed_work_sync(&bdi->n5_work);
+	alarm_cancel(&bdi->n5_alarm);
+}
+
 /* Sync the input-current-limit with our parent supply (if we have one) */
 static void bq24190_charger_external_power_changed(struct power_supply *psy)
 {
 	struct bq24190_dev_info *bdi = power_supply_get_drvdata(psy);
+
+	if (bdi->n5) {
+		bq24190_n5_kick(bdi, 300);
+		return;
+	}
 
 	/*
 	 * The Power-Good detection may take up to 220ms, sometimes
@@ -1825,6 +2104,7 @@ static void bq24190_check_status(struct bq24190_dev_info *bdi)
 	}
 
 	if (alert_charger || alert_battery) {
+		bq24190_n5_kick(bdi, 300);
 		power_supply_changed(bdi->charger);
 		bq24190_configure_usb_otg(bdi, ss_reg);
 	}
@@ -2092,6 +2372,24 @@ static int bq24190_probe(struct i2c_client *client)
 	if (ret)
 		return ret;
 
+	bdi->n5 = device_property_read_bool(dev, "lge,hammerhead-charging");
+	bdi->n5_type = -1;
+	bdi->n5_input_max = 3000000;
+	bdi->otg_gpio = devm_gpiod_get_optional(dev, "otg", GPIOD_OUT_LOW);
+	if (IS_ERR(bdi->otg_gpio))
+		return dev_err_probe(dev, PTR_ERR(bdi->otg_gpio), "no OTG pin\n");
+	if (bdi->n5) {
+		bdi->vbus = devm_iio_channel_get(dev, "vbus");
+		if (IS_ERR(bdi->vbus))
+			return dev_err_probe(dev, PTR_ERR(bdi->vbus),
+					     "no VBUS channel\n");
+		INIT_DELAYED_WORK(&bdi->n5_work, bq24190_n5_work);
+		alarm_init(&bdi->n5_alarm, ALARM_BOOTTIME, bq24190_n5_alarm);
+		ret = devm_add_action(dev, bq24190_n5_stop, bdi);
+		if (ret)
+			return ret;
+	}
+
 	i2c_set_clientdata(client, bdi);
 
 	if (client->irq <= 0) {
@@ -2183,6 +2481,8 @@ static int bq24190_probe(struct i2c_client *client)
 	if (ret < 0)
 		goto out_charger;
 
+	bq24190_n5_kick(bdi, 1000);
+
 	pm_runtime_put_autosuspend(dev);
 
 	return 0;
@@ -2204,6 +2504,9 @@ static void bq24190_remove(struct i2c_client *client)
 	struct bq24190_dev_info *bdi = i2c_get_clientdata(client);
 	int error;
 
+	if (bdi->n5)
+		bq24190_n5_stop(bdi);
+
 	error = pm_runtime_resume_and_get(bdi->dev);
 	if (error < 0)
 		dev_warn(bdi->dev, "pm_runtime_get failed: %i\n", error);
@@ -2221,6 +2524,9 @@ static void bq24190_remove(struct i2c_client *client)
 static void bq24190_shutdown(struct i2c_client *client)
 {
 	struct bq24190_dev_info *bdi = i2c_get_clientdata(client);
+
+	if (bdi->n5)
+		bq24190_n5_stop(bdi);
 
 	/* Turn off 5V boost regulator on shutdown */
 	bdi->info->set_otg_vbus(bdi, false);
@@ -2284,6 +2590,7 @@ static __maybe_unused int bq24190_pm_resume(struct device *dev)
 	}
 
 	/* Things may have changed while suspended so alert upper layer */
+	bq24190_n5_kick(bdi, 0);
 	power_supply_changed(bdi->charger);
 	if (bdi->battery)
 		power_supply_changed(bdi->battery);
