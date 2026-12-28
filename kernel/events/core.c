@@ -14147,6 +14147,14 @@ SYSCALL_DEFINE5(perf_event_open,
 	if (err)
 		return err;
 
+	/*
+	 * Android's simpleperf asks for user space only and does not know that
+	 * the kernel part of the call chain has a switch of its own. Leave that
+	 * part out instead of refusing the event.
+	 */
+	if (attr.exclude_kernel && (attr.sample_type & PERF_SAMPLE_CALLCHAIN))
+		attr.exclude_callchain_kernel = 1;
+
 	if (!attr.exclude_kernel || attr.text_poke ||
 	    ((attr.sample_type & PERF_SAMPLE_CALLCHAIN) &&
 	     !attr.exclude_callchain_kernel)) {
