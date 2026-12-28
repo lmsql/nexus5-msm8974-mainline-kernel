@@ -703,11 +703,14 @@
 		pm8941_l2: l2 {
 			regulator-min-microvolt = <1200000>;
 			regulator-max-microvolt = <1200000>;
+			regulator-allow-set-load;
 		};
 
 		pm8941_l3: l3 {
 			regulator-min-microvolt = <1225000>;
 			regulator-max-microvolt = <1225000>;
+			regulator-system-load = <100000>;
+			regulator-allow-set-load;
 		};
 
 		pm8941_l4: l4 {
@@ -724,6 +727,7 @@
 			regulator-min-microvolt = <1800000>;
 			regulator-max-microvolt = <1800000>;
 			regulator-boot-on;
+			regulator-allow-set-load;
 		};
 
 		pm8941_l7: l7 {
@@ -783,11 +787,14 @@
 		pm8941_l17: l17 {
 			regulator-min-microvolt = <2850000>;
 			regulator-max-microvolt = <2850000>;
+			regulator-allow-set-load;
 		};
 
 		pm8941_l18: l18 {
 			regulator-min-microvolt = <2850000>;
 			regulator-max-microvolt = <2850000>;
+			regulator-system-load = <100000>;
+			regulator-allow-set-load;
 		};
 
 		pm8941_l19: l19 {
@@ -812,6 +819,8 @@
 		pm8941_l22: l22 {
 			regulator-min-microvolt = <3000000>;
 			regulator-max-microvolt = <3300000>;
+			regulator-system-load = <100000>;
+			regulator-allow-set-load;
 		};
 
 		pm8941_l23: l23 {
@@ -823,6 +832,7 @@
 			regulator-min-microvolt = <3075000>;
 			regulator-max-microvolt = <3075000>;
 			regulator-boot-on;
+			regulator-allow-set-load;
 		};
 
 		pm8941_lvs1: lvs1 {};

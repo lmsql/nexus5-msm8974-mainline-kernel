@@ -22,6 +22,7 @@
 #include <linux/iio/iio.h>
 #include <linux/iio/sysfs.h>
 #include <linux/platform_data/tsl2772.h>
+#include <linux/of.h>
 #include <linux/regulator/consumer.h>
 
 /* Cal defs */
@@ -1785,6 +1786,9 @@ static int tsl2772_probe(struct i2c_client *clientp)
 	i2c_set_clientdata(clientp, indio_dev);
 
 	chip->supplies[TSL2772_SUPPLY_VDD].supply = "vdd";
+	/* as the vendor driver; only counted while enabled */
+	if (of_machine_is_compatible("lge,hammerhead"))
+		chip->supplies[TSL2772_SUPPLY_VDD].init_load_uA = 15000;
 	chip->supplies[TSL2772_SUPPLY_VDDIO].supply = "vddio";
 
 	ret = devm_regulator_bulk_get(&clientp->dev,
