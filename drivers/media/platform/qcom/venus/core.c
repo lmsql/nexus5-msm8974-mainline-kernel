@@ -790,6 +790,7 @@ static const struct venus_resources msm8916_res = {
  * the digital rail. 244800 macroblocks a second are 1080p at 30.
  */
 static const struct freq_tbl msm8974_freq_table[] = {
+	{ 979200, 465000000 },	/* the digital rail must be at its highest corner */
 	{ 489600, 266670000 },
 	{ 244800, 133330000 },
 };
@@ -806,6 +807,8 @@ static const struct reg_val msm8974_reg_preset[] = {
 
 /* DDR and OCMEM votes added: without OCMEM all of it goes to the DDR */
 static const struct bw_tbl msm8974_bw_table_enc[] = {
+	{ 979200, 8440000, 5540000, 0, 0 },
+	{ 783360, 5584000, 4276000, 0, 0 },
 	{ 489000, 3488000, 2672000, 0, 0 },
 	{ 244800, 1744000, 1336000, 0, 0 },
 	{ 110400,  778000, 1336000, 0, 0 },
@@ -813,6 +816,8 @@ static const struct bw_tbl msm8974_bw_table_enc[] = {
 };
 
 static const struct bw_tbl msm8974_bw_table_dec[] = {
+	{ 979200, 7504000, 3288000, 0, 0 },
+	{ 783360, 6006000, 2631000, 0, 0 },
 	{ 489000, 3752000, 1644000, 0, 0 },
 	{ 244800, 1876000,  822000, 0, 0 },
 	{ 110400,  992000,  822000, 0, 0 },
@@ -830,7 +835,9 @@ static const struct venus_resources msm8974_res = {
 	.reg_tbl_size = ARRAY_SIZE(msm8974_reg_preset),
 	.clks = { "core", "iface", "bus", "mem", },
 	.clks_num = 4,
-	.max_load = 489600,
+	.max_load = 979200,
+	.opp_pmdomain = (const char *[]) { "venus", "cx" },
+	.opp_pmdomain_num = 2,
 	.hfi_version = HFI_VERSION_1XX,
 	.vmem_id = VIDC_RESOURCE_NONE,
 	.vmem_size = 0,

@@ -1469,5 +1469,6 @@
 };
 
 &venus {
+	vdd-mx-supply = <&pm8841_s1>;
 	status = "okay";
 };

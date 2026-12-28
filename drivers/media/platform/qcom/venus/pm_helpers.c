@@ -11,6 +11,7 @@
 #include <linux/pm_domain.h>
 #include <linux/pm_opp.h>
 #include <linux/pm_runtime.h>
+#include <linux/regulator/consumer.h>
 #include <linux/reset.h>
 #include <linux/types.h>
 #include <media/v4l2-mem2mem.h>
@@ -257,6 +258,42 @@ static int load_scale_bw(struct venus_core *core)
 	return icc_set_bw(core->video_path, total_avg, total_peak);
 }
 
+/*
+ * MSM8974: above 266.67 MHz the core and the multimedia AXI need the digital rail at SUPER_TURBO
+ * (clock-8974.c of the 3.4 kernel: vcodec0_clk_src HIGH 465 MHz, axi_clk_src HIGH 466.8 MHz).
+ * VDD_MEM must not be below VDD_DIG: it goes up first and comes down last.
+ */
+#define VCODEC_NOMINAL_MAX	266670000
+#define CORNER_SUPER_TURBO	6
+
+static int high_corner_v1(struct venus_core *core, bool on)
+{
+	struct device *cx;
+	int ret;
+
+	if (core->high_corner == on)
+		return 0;
+
+	cx = core->opp_pmdomain->pd_devs[1];
+	if (on) {
+		ret = regulator_set_voltage(core->mx, 1050000, 1050000);
+		if (ret)
+			return ret;
+		ret = dev_pm_genpd_set_performance_state(cx, CORNER_SUPER_TURBO);
+		if (ret) {
+			regulator_set_voltage(core->mx, 950000, 1050000);
+			return ret;
+		}
+	} else {
+		ret = dev_pm_genpd_set_performance_state(cx, 0);
+		if (ret)
+			return ret;
+		regulator_set_voltage(core->mx, 950000, 1050000);
+	}
+	core->high_corner = on;
+	return 0;
+}
+
 static int load_scale_v1(struct venus_inst *inst)
 {
 	struct venus_core *core = inst->core;
@@ -289,6 +326,13 @@ static int load_scale_v1(struct venus_inst *inst)
 
 set_freq:
 
+	if (core->mx) {
+		if (freq > VCODEC_NOMINAL_MAX && high_corner_v1(core, true))
+			freq = VCODEC_NOMINAL_MAX;
+	} else if (of_device_is_compatible(dev->of_node, "qcom,msm8974-venus")) {
+		freq = min_t(unsigned long, freq, VCODEC_NOMINAL_MAX);
+	}
+
 	ret = core_clks_set_rate(core, freq);
 	if (ret) {
 		dev_err(dev, "failed to set clock rate %lu (%d)\n",
@@ -302,6 +346,9 @@ set_freq:
 			ret);
 		goto exit;
 	}
+
+	if (core->mx && freq <= VCODEC_NOMINAL_MAX)
+		high_corner_v1(core, false);
 
 exit:
 	mutex_unlock(&core->lock);
@@ -334,6 +381,30 @@ static int core_get_v1(struct venus_core *core)
 	ret = vcodec_domains_get_v1(core);
 	if (ret < 0)
 		return ret;
+
+	if (res->opp_pmdomain) {
+		const struct dev_pm_domain_attach_data pd = {
+			.pd_names = res->opp_pmdomain,
+			.num_pd_names = res->opp_pmdomain_num,
+			.pd_flags = PD_FLAG_DEV_LINK_ON,
+		};
+
+		/* A device tree with the GDSC alone: the driver core has attached it, and 266 MHz is the limit */
+		ret = devm_pm_domain_attach_list(dev, &pd, &core->opp_pmdomain);
+		if (ret < 0 && ret != -EEXIST)
+			return ret;
+		if (ret == 2) {
+			core->mx = devm_regulator_get(dev, "vdd-mx");
+			if (IS_ERR(core->mx))
+				return PTR_ERR(core->mx);
+			ret = regulator_set_voltage(core->mx, 950000, 1050000);
+			if (ret)
+				return ret;
+			ret = regulator_enable(core->mx);
+			if (ret)
+				return ret;
+		}
+	}
 
 	ret = core_clks_get(core);
 	if (ret)
@@ -418,6 +489,8 @@ err:
 
 static void core_put_v1(struct venus_core *core)
 {
+	if (core->mx)
+		regulator_disable(core->mx);
 }
 
 static int core_power_v1(struct venus_core *core, int on)

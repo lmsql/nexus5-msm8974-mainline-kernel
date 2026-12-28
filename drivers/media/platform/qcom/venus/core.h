@@ -34,6 +34,7 @@
 #define VENUS_NP_RESERVE_IOVA_START	0x0
 #define VENUS_NP_RESERVE_IOVA_SIZE	0x25800000
 
+struct regulator;
 extern int venus_fw_debug;
 
 struct freq_tbl {
@@ -214,6 +215,8 @@ struct venus_core {
 	struct icc_path *cpucfg_path;
 	struct dev_pm_domain_list *pmdomains;
 	struct dev_pm_domain_list *opp_pmdomain;
+	struct regulator *mx;
+	bool high_corner;
 	struct reset_control *resets[VIDC_RESETS_NUM_MAX];
 	struct video_device *vdev_dec;
 	struct video_device *vdev_enc;
