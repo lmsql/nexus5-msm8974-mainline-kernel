@@ -1954,6 +1954,11 @@ static int ci_udc_vbus_draw(struct usb_gadget *_gadget, unsigned ma)
 {
 	struct ci_hdrc *ci = container_of(_gadget, struct ci_hdrc, gadget);
 
+	/* more than the 2 mA of a suspended bus: a host has configured us */
+	if (ma > 8 && _gadget->speed != USB_SPEED_UNKNOWN &&
+	    ci->platdata->notify_event)
+		ci->platdata->notify_event(ci, CI_HDRC_CONTROLLER_HOST_EVENT);
+
 	if (ci->usb_phy)
 		return usb_phy_set_power(ci->usb_phy, ma);
 	return -ENOTSUPP;

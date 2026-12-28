@@ -316,13 +316,30 @@ static int qcom_usb_hs_phy_chg_detect(struct qcom_usb_hs_phy *uphy)
 	return 0;
 }
 
-/* The PHY has power, the pull-up is still off: the only time to look */
+/*
+ * port 0: the PHY has power, the pull-up is still off, the only time to look.
+ * port 1: a host has configured us. No wall charger does that, so an answer
+ * that says so is wrong or belongs to the last cable: a computer's 500 mA.
+ */
 static int qcom_usb_hs_phy_connect(struct phy *phy, int port)
 {
 	struct qcom_usb_hs_phy *uphy = phy_get_drvdata(phy);
 	int ret, err;
 
-	if (!uphy->port || uphy->port_ua)
+	if (!uphy->port)
+		return 0;
+	if (port == 1) {
+		if (!uphy->port_ua ||
+		    uphy->port_type == POWER_SUPPLY_USB_TYPE_SDP ||
+		    uphy->port_type == POWER_SUPPLY_USB_TYPE_CDP)
+			return 0;
+		uphy->port_type = POWER_SUPPLY_USB_TYPE_SDP;
+		uphy->port_ua = 500000;
+		dev_info(&uphy->ulpi->dev, "a host talks to us: computer, 500 mA\n");
+		power_supply_changed(uphy->port);
+		return 0;
+	}
+	if (uphy->port_ua)
 		return 0;
 
 	ret = qcom_usb_hs_phy_chg_block(uphy, true);

@@ -13,6 +13,8 @@
 #include <linux/reset-controller.h>
 #include <linux/extcon.h>
 #include <linux/of.h>
+#include <linux/phy/phy.h>
+#include <linux/workqueue.h>
 
 #include "ci.h"
 
@@ -43,7 +45,17 @@ struct ci_hdrc_msm {
 	bool secondary_phy;
 	bool hsic;
 	void __iomem *base;
+	struct work_struct host_work;
+	struct phy *host_phy;
 };
+
+static void ci_hdrc_msm_host_work(struct work_struct *work)
+{
+	struct ci_hdrc_msm *msm_ci = container_of(work, struct ci_hdrc_msm,
+						  host_work);
+
+	phy_notify_connect(msm_ci->host_phy, 1);
+}
 
 static int
 ci_hdrc_msm_por_reset(struct reset_controller_dev *r, unsigned long id)
@@ -130,6 +142,10 @@ static int ci_hdrc_msm_notify_event(struct ci_hdrc *ci, unsigned event)
 		if (!ci->vbus_active)
 			phy_notify_disconnect(ci->phy, 0);
 		break;
+	case CI_HDRC_CONTROLLER_HOST_EVENT:
+		msm_ci->host_phy = ci->phy;
+		schedule_work(&msm_ci->host_work);
+		break;
 	case CI_HDRC_CONTROLLER_STOPPED_EVENT:
 		dev_dbg(dev, "CI_HDRC_CONTROLLER_STOPPED_EVENT received\n");
 		phy_power_off(ci->phy);
@@ -198,6 +214,7 @@ static int ci_hdrc_msm_probe(struct platform_device *pdev)
 			  CI_HDRC_OVERRIDE_AHB_BURST |
 			  CI_HDRC_OVERRIDE_PHY_CONTROL;
 	ci->pdata.notify_event = ci_hdrc_msm_notify_event;
+	INIT_WORK(&ci->host_work, ci_hdrc_msm_host_work);
 
 	reset = devm_reset_control_get(&pdev->dev, "core");
 	if (IS_ERR(reset))
@@ -287,6 +304,7 @@ static void ci_hdrc_msm_remove(struct platform_device *pdev)
 
 	pm_runtime_disable(&pdev->dev);
 	ci_hdrc_remove_device(ci->ci);
+	cancel_work_sync(&ci->host_work);
 	clk_disable_unprepare(ci->iface_clk);
 	clk_disable_unprepare(ci->core_clk);
 }

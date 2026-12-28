@@ -2583,7 +2583,13 @@ static __maybe_unused int bq24190_pm_resume(struct device *dev)
 	 * and covers a part that did somehow fall back to default mode.
 	 */
 	bq24190_set_config(bdi);
-	bq24190_read(bdi, BQ24190_REG_SS, &bdi->ss_reg);
+	/*
+	 * The interrupt that woke the phone may have come before the i2c bus
+	 * was back, and with ss_reg read here the next one sees no change:
+	 * tell the USB side now, or it keeps the port of the last cable.
+	 */
+	if (!bq24190_read(bdi, BQ24190_REG_SS, &bdi->ss_reg))
+		bq24190_configure_usb_otg(bdi, bdi->ss_reg);
 
 	if (error >= 0) {
 		pm_runtime_put_autosuspend(bdi->dev);
