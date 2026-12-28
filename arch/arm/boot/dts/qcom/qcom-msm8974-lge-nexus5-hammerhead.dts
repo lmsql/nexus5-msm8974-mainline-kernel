@@ -174,6 +174,8 @@
 		pinctrl-0 = <&fuelgauge_pin>;
 
 		maxim,alert-low-soc-level = <2>;
+		wakeup-source;
+		lge,power-off-microvolt = <3050000>;
 	};
 };
 
@@ -267,6 +269,10 @@
 
 	backlight: led-controller@38 {
 		compatible = "ti,lm3630a";
+		/* stock: 24 V, 1.0 A; current code 0x12 (the driver's own is 0x1f) */
+		lge,boost-control = <0x30>;
+		lge,current-max = <0x12>;
+		#cooling-cells = <2>;
 		status = "okay";
 		reg = <0x38>;
 
@@ -1350,9 +1356,9 @@
 				board_hotter: trip2 { temperature = <44000>; hysteresis = <1500>; type = "passive"; };
 			};
 			cooling-maps {
-				map0 { trip = <&board_warm>; cooling-device = <&cpu0 1 1>; };
-				map1 { trip = <&board_hot>; cooling-device = <&cpu0 3 3>; };
-				map2 { trip = <&board_hotter>; cooling-device = <&cpu0 6 6>; };
+				map0 { trip = <&board_warm>; cooling-device = <&cpu0 1 1>, <&backlight 1 1>; };
+				map1 { trip = <&board_hot>; cooling-device = <&cpu0 3 3>, <&backlight 2 2>; };
+				map2 { trip = <&board_hotter>; cooling-device = <&cpu0 6 6>, <&backlight 3 3>; };
 			};
 		};
 		cpu0-thermal {

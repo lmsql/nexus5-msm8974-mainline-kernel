@@ -7,6 +7,9 @@
 //  Minkyu Kang <mk7.kang@samsung.com>
 
 #include <linux/module.h>
+#include <linux/reboot.h>
+#include <linux/suspend.h>
+#include <linux/workqueue.h>
 #include <linux/init.h>
 #include <linux/platform_device.h>
 #include <linux/mutex.h>
@@ -149,6 +152,10 @@ struct max17040_chip {
 	int soc;
 	/* Low alert threshold from 32% to 1% of the State of Charge */
 	u32 low_soc_alert;
+	/* n5: the kernel switches the phone off below this voltage, as the vendor kernel */
+	u32				uvlo_uv;
+	int				uvlo_count;
+	struct delayed_work		uvlo_work;
 	/* some devices return twice the capacity */
 	bool quirk_double_soc;
 	/* higher 8 bits for 17043+, 16 bits for 17040,41 */
@@ -280,6 +287,51 @@ static void max17040_queue_work(struct max17040_chip *chip)
 			   MAX17040_DELAY);
 }
 
+#define MAX17040_UVLO_COUNT	3
+#define MAX17040_UVLO_WATCH_SOC	15
+
+static void max17040_uvlo_work(struct work_struct *work)
+{
+	struct max17040_chip *chip = container_of(work, struct max17040_chip,
+						  uvlo_work.work);
+	int uv = max17040_get_vcell(chip);
+	unsigned int again = 10000;
+
+	/* below 2 V nothing would run: that is a bad reading */
+	if (uv > 2000000 && uv < chip->uvlo_uv) {
+		again = 1000;
+		dev_warn(&chip->client->dev, "battery at %d mV (%d of %d)\n",
+			 uv / 1000, chip->uvlo_count + 1, MAX17040_UVLO_COUNT);
+		if (++chip->uvlo_count >= MAX17040_UVLO_COUNT) {
+			dev_emerg(&chip->client->dev,
+				  "battery is empty, switching off\n");
+			ksys_sync_helper();
+			kernel_power_off();
+			return;
+		}
+		pm_wakeup_event(&chip->client->dev, 2 * again);
+	} else {
+		chip->uvlo_count = 0;
+		if (chip->soc > MAX17040_UVLO_WATCH_SOC && uv > 3300000)
+			return;
+	}
+	queue_delayed_work(system_freezable_wq, &chip->uvlo_work,
+			   msecs_to_jiffies(again));
+}
+
+static void max17040_uvlo_kick(struct max17040_chip *chip)
+{
+	if (chip->uvlo_uv)
+		mod_delayed_work(system_freezable_wq, &chip->uvlo_work, 0);
+}
+
+static void max17040_stop_uvlo(void *data)
+{
+	struct max17040_chip *chip = data;
+
+	cancel_delayed_work_sync(&chip->uvlo_work);
+}
+
 static void max17040_stop_work(void *data)
 {
 	struct max17040_chip *chip = data;
@@ -335,6 +387,11 @@ static irqreturn_t max17040_thread_handler(int id, void *dev)
 
 	/* read registers */
 	max17040_check_changes(chip);
+
+	/* n5: give Android the time to see it before the phone sleeps again */
+	if (chip->uvlo_uv && chip->soc <= chip->low_soc_alert)
+		pm_wakeup_event(&chip->client->dev, 5000);
+	max17040_uvlo_kick(chip);
 
 	/* send uevent */
 	power_supply_changed(chip->battery);
@@ -557,6 +614,19 @@ static int max17040_probe(struct i2c_client *client)
 		max17040_queue_work(chip);
 	}
 
+	device_property_read_u32(&client->dev, "lge,power-off-microvolt",
+				 &chip->uvlo_uv);
+	if (chip->uvlo_uv) {
+		chip->soc = max17040_get_soc(chip);
+		INIT_DELAYED_WORK(&chip->uvlo_work, max17040_uvlo_work);
+		ret = devm_add_action(&client->dev, max17040_stop_uvlo, chip);
+		if (ret)
+			return ret;
+		/* not while the phone starts, as the vendor kernel */
+		queue_delayed_work(system_freezable_wq, &chip->uvlo_work,
+				   msecs_to_jiffies(25000));
+	}
+
 	if (enable_irq) {
 		ret = max17040_enable_alert_irq(chip);
 		if (ret) {
@@ -576,14 +646,19 @@ static int max17040_suspend(struct device *dev)
 	struct i2c_client *client = to_i2c_client(dev);
 	struct max17040_chip *chip = i2c_get_clientdata(client);
 
-	if (client->irq && chip->data.has_soc_alert)
-		// disable soc alert to prevent wakeup
-		max17040_set_soc_alert(chip, 0);
+	if (client->irq && chip->data.has_soc_alert) {
+		// disable soc alert to prevent wakeup, but follow the last steps to empty
+		if (!chip->uvlo_uv || chip->soc > chip->low_soc_alert)
+			max17040_set_soc_alert(chip, 0);
+	}
 	else
 		cancel_delayed_work_sync(&chip->work);
 
 	if (client->irq && device_may_wakeup(dev))
+	{
 		enable_irq_wake(client->irq);
+		disable_irq(client->irq);
+	}
 
 	return 0;
 }
@@ -594,12 +669,17 @@ static int max17040_resume(struct device *dev)
 	struct max17040_chip *chip = i2c_get_clientdata(client);
 
 	if (client->irq && device_may_wakeup(dev))
+	{
 		disable_irq_wake(client->irq);
+		enable_irq(client->irq);
+	}
 
 	if (client->irq && chip->data.has_soc_alert)
 		max17040_set_soc_alert(chip, 1);
 	else
 		max17040_queue_work(chip);
+	if (chip->soc <= MAX17040_UVLO_WATCH_SOC)
+		max17040_uvlo_kick(chip);
 
 	return 0;
 }

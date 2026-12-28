@@ -4,6 +4,8 @@
 * Copyright (C) 2012 Texas Instruments
 */
 #include <linux/module.h>
+#include <linux/property.h>
+#include <linux/thermal.h>
 #include <linux/slab.h>
 #include <linux/i2c.h>
 #include <linux/backlight.h>
@@ -41,6 +43,9 @@
 #define LM3630A_SINK_1		1
 
 struct lm3630a_chip {
+	u32 boost;
+	u32 current_max;
+	unsigned long warm;
 	struct device *dev;
 	struct delayed_work work;
 
@@ -92,11 +97,11 @@ static int lm3630a_chip_init(struct lm3630a_chip *pchip)
 	/* set Cofig. register */
 	rval |= lm3630a_update(pchip, REG_CONFIG, 0x07, pdata->pwm_ctrl);
 	/* set boost control */
-	rval |= lm3630a_write(pchip, REG_BOOST, 0x38);
+	rval |= lm3630a_write(pchip, REG_BOOST, pchip->boost);
 	/* set current A */
-	rval |= lm3630a_update(pchip, REG_I_A, 0x1F, 0x1F);
+	rval |= lm3630a_update(pchip, REG_I_A, 0x1F, pchip->current_max);
 	/* set current B */
-	rval |= lm3630a_write(pchip, REG_I_B, 0x1F);
+	rval |= lm3630a_write(pchip, REG_I_B, pchip->current_max);
 	/* set control */
 	rval |= lm3630a_update(pchip, REG_CTRL, 0x14, pdata->leda_ctrl);
 	rval |= lm3630a_update(pchip, REG_CTRL, 0x0B, pdata->ledb_ctrl);
@@ -183,6 +188,45 @@ static int lm3630a_pwm_ctrl(struct lm3630a_chip *pchip, int br, int br_max)
 	return pwm_apply_might_sleep(pchip->pwmd, &pchip->pwmd_state);
 }
 
+/*
+ * n5: the most light a warm board leaves. thermal-engine-8974.conf of the vendor says 229, 204 and
+ * 178 of 255 with the linear scale of the chip; these codes give the same current with the
+ * exponential one, I = Imax * 0.85 ^ (44 - (code + 1) / 5.818).
+ */
+static const int lm3630a_warm[] = { 255, 251, 247, 242 };
+
+static int lm3630a_cool_max(struct thermal_cooling_device *cdev, unsigned long *state)
+{
+	*state = ARRAY_SIZE(lm3630a_warm) - 1;
+	return 0;
+}
+
+static int lm3630a_cool_get(struct thermal_cooling_device *cdev, unsigned long *state)
+{
+	struct lm3630a_chip *pchip = cdev->devdata;
+
+	*state = pchip->warm;
+	return 0;
+}
+
+static int lm3630a_cool_set(struct thermal_cooling_device *cdev, unsigned long state)
+{
+	struct lm3630a_chip *pchip = cdev->devdata;
+
+	if (state >= ARRAY_SIZE(lm3630a_warm))
+		return -EINVAL;
+	if (state == pchip->warm)
+		return 0;
+	pchip->warm = state;
+	return backlight_update_status(pchip->bleda);
+}
+
+static const struct thermal_cooling_device_ops lm3630a_cool_ops = {
+	.get_max_state = lm3630a_cool_max,
+	.get_cur_state = lm3630a_cool_get,
+	.set_cur_state = lm3630a_cool_set,
+};
+
 /* update and get brightness */
 static int lm3630a_bank_a_update_status(struct backlight_device *bl)
 {
@@ -201,6 +245,7 @@ static int lm3630a_bank_a_update_status(struct backlight_device *bl)
 	if (ret < 0)
 		goto out_i2c_err;
 	usleep_range(1000, 2000);
+	brightness = min(brightness, lm3630a_warm[pchip->warm]);
 	/* minimum brightness is 0x04 */
 	ret = lm3630a_write(pchip, REG_BRT_A, brightness);
 
@@ -538,6 +583,13 @@ static int lm3630a_probe(struct i2c_client *client)
 	}
 	pchip->pdata = pdata;
 
+	pchip->boost = 0x38;
+	pchip->current_max = 0x1F;
+	device_property_read_u32(&client->dev, "lge,boost-control", &pchip->boost);
+	device_property_read_u32(&client->dev, "lge,current-max", &pchip->current_max);
+	if (pchip->boost > 0xFF || pchip->current_max > 0x1F)
+		return -EINVAL;
+
 	pchip->enable_gpio = devm_gpiod_get_optional(&client->dev, "enable",
 						GPIOD_OUT_HIGH);
 	if (IS_ERR(pchip->enable_gpio))
@@ -571,6 +623,16 @@ static int lm3630a_probe(struct i2c_client *client)
 		rval = lm3630a_intr_config(pchip);
 		if (rval < 0)
 			return rval;
+	}
+	if (pchip->bleda && device_property_present(&client->dev, "#cooling-cells")) {
+		struct thermal_cooling_device *cdev;
+
+		cdev = devm_thermal_of_cooling_device_register(&client->dev,
+				0, "lcd-backlight", pchip,
+				&lm3630a_cool_ops);
+		if (IS_ERR(cdev))
+			dev_warn(&client->dev, "not dimmed on a warm board: %ld\n",
+				 PTR_ERR(cdev));
 	}
 	dev_info(&client->dev, "LM3630A backlight register OK.\n");
 	return 0;
