@@ -12,6 +12,7 @@
  * 729.6 MHz as the bootloader left it.
  */
 #include <linux/cpu.h>
+#include <linux/clk.h>
 #include <linux/cpufreq.h>
 #include <linux/cpuhotplug.h>
 #include <linux/delay.h>
@@ -108,7 +109,9 @@ static DEFINE_MUTEX(lock);
 static struct device *n5dev;
 static struct regulator *mx;
 static int cur = -1;		/* index in levels[], -1 = as the bootloader left it */
-static u32 cur_uv, cur_corner;
+static u32 cur_uv, cur_corner;	/* cur_corner: what the CPU speed asks for */
+static u32 axi_corner, sent_corner;
+static DEFINE_MUTEX(corner_lock);	/* innermost: also taken with the clock lock held */
 static bool failed, chip_ok;
 static u32 pvs_bin = 1;
 
@@ -182,22 +185,80 @@ static int set_uv(u32 uv)
 /* VDD_MEM must not be below VDD_DIG: it goes up first and comes down last. */
 #define MEM_UV(corner)	((corner) >= CORNER_HIGH ? 1050000 : 950000)
 
-static int set_corner(u32 corner)
+/* With corner_lock held: the higher one of the two requests. */
+static int send_corner(u32 cpu, u32 axi)
 {
+	u32 corner = max(cpu, axi);
 	int ret = 0;
 
-	if (corner > cur_corner || !cur_corner)
+	if (corner == sent_corner)
+		return 0;
+	if (corner > sent_corner)
 		ret = regulator_set_voltage(mx, MEM_UV(corner), 1050000);
 	if (!ret)
 		ret = dev_pm_genpd_set_performance_state(n5dev, corner);
-	if (!ret && corner < cur_corner)
+	if (!ret && corner < sent_corner)
 		ret = regulator_set_voltage(mx, MEM_UV(corner), 1050000);
 	if (ret)
 		dev_err(n5dev, "corner %u: %d\n", corner, ret);
 	else
+		sent_corner = corner;
+	return ret;
+}
+
+static int set_corner(u32 corner)
+{
+	int ret;
+
+	guard(mutex)(&corner_lock);
+	ret = send_corner(corner, axi_corner);
+	if (!ret)
 		cur_corner = corner;
 	return ret;
 }
+
+/*
+ * The multimedia bus clock needs VDD_DIG at HIGH above 291.75 MHz (Google's
+ * clock-8974.c, axi_clk_src). The GPU asks for 400 MHz while the cores are
+ * slow: at NORMAL the RPM then stopped answering, now and then.
+ */
+#define AXI_NOM_MAX	291750000
+
+static int axi_event(struct notifier_block *nb, unsigned long ev, void *data)
+{
+	struct clk_notifier_data *d = data;
+	unsigned long rate;
+	u32 corner;
+	int ret;
+
+	switch (ev) {
+	case PRE_RATE_CHANGE:
+		rate = max(d->old_rate, d->new_rate);
+		break;
+	case POST_RATE_CHANGE:
+		rate = d->new_rate;
+		break;
+	case ABORT_RATE_CHANGE:
+		rate = d->old_rate;
+		break;
+	default:
+		return NOTIFY_DONE;
+	}
+	corner = rate > AXI_NOM_MAX ? CORNER_HIGH : 0;
+	guard(mutex)(&corner_lock);
+	if (corner == axi_corner)
+		return NOTIFY_OK;
+	if (sent_corner) {		/* start() has not run yet: the rails are still up */
+		ret = send_corner(cur_corner, corner);
+		if (ret && corner)
+			return notifier_from_errno(ret);
+	}
+	axi_corner = corner;
+	return NOTIFY_OK;
+}
+
+static struct notifier_block axi_nb = { .notifier_call = axi_event };
+
 
 static void set_mux(int cpu, u32 mask, u32 val)
 {
@@ -469,7 +530,7 @@ static void dump(void)
 			 readl_relaxed(pll[i] + PLL_STATUS), i == NCPU ? 0 : readl_relaxed(acc[i] + 0x14));
 	dev_info(n5dev, "saw id %08x status %08x vctl %08x, mx %d uV, level %d, rail %u uV, corner %u%s\n",
 		 readl_relaxed(saw + SAW_ID), readl_relaxed(saw + SAW_PMIC_STS), readl_relaxed(saw + SAW_VCTL),
-		 regulator_get_voltage(mx), cur, cur_uv, cur_corner, failed ? ", FAILED" : "");
+		 regulator_get_voltage(mx), cur, cur_uv, sent_corner, failed ? ", FAILED" : "");
 }
 
 static int start(void)
@@ -573,6 +634,7 @@ static int n5_probe(struct platform_device *pdev)
 {
 	struct device *dev = &pdev->dev;
 	void __iomem *fuse;
+	struct clk *axi;
 	u32 f0, f1;
 	int i;
 
@@ -586,6 +648,9 @@ static int n5_probe(struct platform_device *pdev)
 		dev_warn(dev, "no memory path: %pe\n", ddr);
 		ddr = NULL;
 	}
+	axi = devm_clk_get(dev, "axi");
+	if (IS_ERR(axi))
+		return dev_err_probe(dev, PTR_ERR(axi), "axi clock\n");
 	fuse = devm_ioremap(dev, 0xfc4bc0b0, 8);
 	saw = devm_ioremap(dev, 0xf9012000, 0x1000);
 	if (!fuse || !saw)
@@ -616,6 +681,13 @@ static int n5_probe(struct platform_device *pdev)
 		 chip_ok ? "table chosen" : "NOT a chip with a table here, will not start", levels[0].uv, max_uv,
 		 chip_ok && pvs_bin != 1 ? " (needs allpvs=1)" : "");
 	n5dev = dev;
+	i = devm_clk_notifier_register(dev, axi, &axi_nb);
+	if (i)
+		return dev_err_probe(dev, i, "axi clock notifier\n");
+	mutex_lock(&corner_lock);
+	if (clk_get_rate(axi) > AXI_NOM_MAX)
+		axi_corner = CORNER_HIGH;
+	mutex_unlock(&corner_lock);
 	bw_vote(6400);		/* until start() */
 	dump();
 	if (enable == 1 && chip_ok && (pvs_bin == 1 || allpvs)) {

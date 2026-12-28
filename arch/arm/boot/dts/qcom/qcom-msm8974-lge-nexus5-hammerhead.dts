@@ -1330,6 +1330,8 @@
 		interconnects = <&bimc BIMC_MAS_AMPSS_M0 &bimc BIMC_SLV_EBI_CH0>;
 		power-domains = <&rpmpd MSM8974_VDDCX_AO>;
 		vdd-mx-supply = <&pm8841_s1>;
+		clocks = <&mmcc MMSS_AXI_CLK_SRC>;
+		clock-names = "axi";
 	};
 
 	gpio-keys {
