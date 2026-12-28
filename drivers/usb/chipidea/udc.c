@@ -1742,7 +1742,7 @@ static int ep_dequeue(struct usb_ep *ep, struct usb_request *req)
 	/* pop request */
 	list_del_init(&hwreq->queue);
 
-	usb_gadget_unmap_request(&hwep->ci->gadget, req, hwep->dir);
+	usb_gadget_unmap_request_by_dev(hwep->ci->dev->parent, req, hwep->dir);
 
 	if (hwreq->sgt.sgl)
 		sglist_do_debounce(hwreq, false);
