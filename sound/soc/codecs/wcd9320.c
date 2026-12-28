@@ -1314,19 +1314,19 @@ static int taiko_codec_enable_micbias(struct snd_soc_dapm_widget *w,
 	u16 micb_ctl_reg, micb_int_reg, cfilt_reg;
 	int cfilt;
 
-	if (strnstr(w->name, "MIC BIAS1", sizeof("MIC BIAS1"))) {
+	if (strstr(w->name, "MIC BIAS1")) {
 		micb_ctl_reg = WCD9320_MICB_1_CTL;
 		micb_int_reg = WCD9320_MICB_1_INT_RBIAS;
 		cfilt = 0;
-	} else if (strnstr(w->name, "MIC BIAS2", sizeof("MIC BIAS2"))) {
+	} else if (strstr(w->name, "MIC BIAS2")) {
 		micb_ctl_reg = WCD9320_MICB_2_CTL;
 		micb_int_reg = WCD9320_MICB_2_INT_RBIAS;
 		cfilt = 1;
-	} else if (strnstr(w->name, "MIC BIAS3", sizeof("MIC BIAS3"))) {
+	} else if (strstr(w->name, "MIC BIAS3")) {
 		micb_ctl_reg = WCD9320_MICB_3_CTL;
 		micb_int_reg = WCD9320_MICB_3_INT_RBIAS;
 		cfilt = 2;
-	} else if (strnstr(w->name, "MIC BIAS4", sizeof("MIC BIAS4"))) {
+	} else if (strstr(w->name, "MIC BIAS4")) {
 		micb_ctl_reg = WCD9320_MICB_4_CTL;
 		micb_int_reg = WCD9320_MICB_4_INT_RBIAS;
 		cfilt = 0;
@@ -1345,11 +1345,11 @@ static int taiko_codec_enable_micbias(struct snd_soc_dapm_widget *w,
 			usleep_range(1000, 1100);
 		}
 
-		if (strnstr(w->name, "Internal1", 30))
+		if (strstr(w->name, "Internal1"))
 			snd_soc_component_update_bits(comp, micb_int_reg, 0xE0, 0xE0);
-		else if (strnstr(w->name, "Internal2", 30))
+		else if (strstr(w->name, "Internal2"))
 			snd_soc_component_update_bits(comp, micb_int_reg, 0x1C, 0x1C);
-		else if (strnstr(w->name, "Internal3", 30))
+		else if (strstr(w->name, "Internal3"))
 			snd_soc_component_update_bits(comp, micb_int_reg, 0x03, 0x03);
 
 		snd_soc_component_update_bits(comp, micb_ctl_reg,
@@ -1363,11 +1363,11 @@ static int taiko_codec_enable_micbias(struct snd_soc_dapm_widget *w,
 		snd_soc_component_update_bits(comp, micb_ctl_reg,
 					      1 << w->shift, 0);
 
-		if (strnstr(w->name, "Internal1", 30))
+		if (strstr(w->name, "Internal1"))
 			snd_soc_component_update_bits(comp, micb_int_reg, 0x80, 0x00);
-		else if (strnstr(w->name, "Internal2", 30))
+		else if (strstr(w->name, "Internal2"))
 			snd_soc_component_update_bits(comp, micb_int_reg, 0x10, 0x00);
-		else if (strnstr(w->name, "Internal3", 30))
+		else if (strstr(w->name, "Internal3"))
 			snd_soc_component_update_bits(comp, micb_int_reg, 0x02, 0x00);
 
 		if (--wcd->cfilt_users[cfilt] == 0)
