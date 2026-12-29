@@ -234,6 +234,9 @@ struct bq24190_dev_info {
 	char				model_name[I2C_NAME_SIZE];
 	bool				initialized;
 	bool				irq_event;
+	struct mutex			irq_lock;	/* suspended, irq_missed */
+	bool				suspended;
+	bool				irq_missed;
 	bool				otg_vbus_enabled;
 	int				charge_type;
 	u16				sys_min;
@@ -2131,15 +2134,30 @@ static irqreturn_t bq24190_irq_handler_thread(int irq, void *data)
 	 * to see the charger, or it is asleep again within 100 ms. */
 	pm_wakeup_event(bdi->dev, 6000);
 
+	/*
+	 * This interrupt wakes the system, so it also comes while the i2c bus
+	 * is suspended, and every read would time out. Leave the chip to
+	 * bq24190_pm_resume() then.
+	 */
+	mutex_lock(&bdi->irq_lock);
+	if (bdi->suspended) {
+		bdi->irq_missed = true;
+		mutex_unlock(&bdi->irq_lock);
+		return IRQ_HANDLED;
+	}
+
 	bdi->irq_event = true;
 	error = pm_runtime_resume_and_get(bdi->dev);
 	if (error < 0) {
 		dev_warn(bdi->dev, "pm_runtime_get failed: %i\n", error);
+		bdi->irq_event = false;
+		mutex_unlock(&bdi->irq_lock);
 		return IRQ_NONE;
 	}
 	bq24190_check_status(bdi);
 	pm_runtime_put_autosuspend(bdi->dev);
 	bdi->irq_event = false;
+	mutex_unlock(&bdi->irq_lock);
 
 	return IRQ_HANDLED;
 }
@@ -2371,6 +2389,7 @@ static int bq24190_probe(struct i2c_client *client)
 	strscpy(bdi->model_name, id->name, sizeof(bdi->model_name));
 	bdi->info = i2c_get_match_data(client);
 	mutex_init(&bdi->f_reg_lock);
+	mutex_init(&bdi->irq_lock);
 	bdi->charge_type = POWER_SUPPLY_CHARGE_TYPE_FAST;
 	bdi->f_reg = 0;
 	bdi->ss_reg = BQ24190_REG_SS_VBUS_STAT_MASK; /* impossible state */
@@ -2569,6 +2588,19 @@ static __maybe_unused int bq24190_runtime_resume(struct device *dev)
 	return 0;
 }
 
+static __maybe_unused int bq24190_pm_suspend(struct device *dev)
+{
+	struct i2c_client *client = to_i2c_client(dev);
+	struct bq24190_dev_info *bdi = i2c_get_clientdata(client);
+
+	/* waits for a running interrupt thread, the bus is still awake here */
+	mutex_lock(&bdi->irq_lock);
+	bdi->suspended = true;
+	mutex_unlock(&bdi->irq_lock);
+
+	return 0;
+}
+
 static __maybe_unused int bq24190_pm_resume(struct device *dev)
 {
 	struct i2c_client *client = to_i2c_client(dev);
@@ -2599,6 +2631,15 @@ static __maybe_unused int bq24190_pm_resume(struct device *dev)
 	if (!bq24190_read(bdi, BQ24190_REG_SS, &bdi->ss_reg))
 		bq24190_configure_usb_otg(bdi, bdi->ss_reg);
 
+	/* the bus is back: from here on the interrupt thread reads again */
+	mutex_lock(&bdi->irq_lock);
+	bdi->suspended = false;
+	if (bdi->irq_missed) {
+		bdi->irq_missed = false;
+		bq24190_check_status(bdi);
+	}
+	mutex_unlock(&bdi->irq_lock);
+
 	if (error >= 0) {
 		pm_runtime_put_autosuspend(bdi->dev);
 	}
@@ -2615,7 +2656,7 @@ static __maybe_unused int bq24190_pm_resume(struct device *dev)
 static const struct dev_pm_ops bq24190_pm_ops = {
 	SET_RUNTIME_PM_OPS(bq24190_runtime_suspend, bq24190_runtime_resume,
 			   NULL)
-	SET_SYSTEM_SLEEP_PM_OPS(NULL, bq24190_pm_resume)
+	SET_SYSTEM_SLEEP_PM_OPS(bq24190_pm_suspend, bq24190_pm_resume)
 };
 
 static const struct i2c_device_id bq24190_i2c_ids[] = {
