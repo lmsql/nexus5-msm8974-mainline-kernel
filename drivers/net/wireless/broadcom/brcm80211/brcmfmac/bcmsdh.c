@@ -1253,7 +1253,7 @@ static int brcmf_ops_sdio_resume(struct device *dev)
 
 	n5_asleep = false;
 	if (n5_woke) {		/* time for Android to read what came in */
-		pr_info("n5_wifi: woke the phone\n");
+		pr_debug("n5_wifi: woke the phone\n");
 		pm_wakeup_ws_event(n5_ws, 2000, false);
 		n5_woke = false;
 	}

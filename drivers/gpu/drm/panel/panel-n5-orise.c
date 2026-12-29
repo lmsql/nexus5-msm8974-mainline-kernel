@@ -85,7 +85,7 @@ static int n5_prepare(struct drm_panel *panel)
 	mipi_dsi_dcs_set_display_on_multi(&ctx);
 	n5->dsi->mode_flags &= ~MIPI_DSI_MODE_LPM;
 
-	dev_info(panel->dev, "panel on (%d)\n", ctx.accum_err);
+	dev_dbg(panel->dev, "panel on (%d)\n", ctx.accum_err);
 	if (ctx.accum_err) {
 		gpiod_set_value_cansleep(n5->reset, 1);
 		gpiod_set_value_cansleep(n5->enable, 0);
@@ -104,7 +104,7 @@ static int n5_unprepare(struct drm_panel *panel)
 	msleep(100);
 	gpiod_set_value_cansleep(n5->reset, 1);
 	gpiod_set_value_cansleep(n5->enable, 0);
-	dev_info(panel->dev, "panel off (%d)\n", ctx.accum_err);
+	dev_dbg(panel->dev, "panel off (%d)\n", ctx.accum_err);
 	return 0;
 }
 

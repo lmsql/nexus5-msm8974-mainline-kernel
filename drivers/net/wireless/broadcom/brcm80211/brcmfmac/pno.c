@@ -466,7 +466,7 @@ static int brcmf_pno_config_sched_scans(struct brcmf_if *ifp)
 		pr_info("n5_pno: start refused (%d)\n", err);
 
 clean:
-	pr_info("n5_pno: scan every %u s: %d\n", scan_freq, err);
+	pr_debug("n5_pno: scan every %u s: %d\n", scan_freq, err);
 	if (err < 0)
 		brcmf_pno_clean(ifp);
 free_gscan:

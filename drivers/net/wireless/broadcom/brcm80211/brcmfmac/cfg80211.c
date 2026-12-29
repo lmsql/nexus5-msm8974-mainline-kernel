@@ -4198,7 +4198,7 @@ static void n5_stay_connected(struct brcmf_cfg80211_info *cfg, struct brcmf_if *
 		e3 = brcmf_fil_iovar_int_set(ifp, "pkt_filter_mode", 1);
 	e4 = brcmf_fil_iovar_int_set(ifp, "bcn_li_dtim", sleep ? 3 : 0);
 	cfg->wowl.n5_stay = sleep;
-	pr_info("n5_wifi: %s, filter %d %d %d, dtim %d\n", sleep ? "stays connected" : "awake", e1, e2, e3, e4);
+	pr_debug("n5_wifi: %s, filter %d %d %d, dtim %d\n", sleep ? "stays connected" : "awake", e1, e2, e3, e4);
 }
 
 static bool n5_no_triggers(const struct cfg80211_wowlan *w)

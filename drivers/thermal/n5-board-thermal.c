@@ -25,24 +25,12 @@ struct n5_board {
 	int bad;
 };
 
-/* For checking the steps by hand: millidegrees instead of the sensor, 1 = failed reading, 0 = off */
-static int test_temp;
-module_param(test_temp, int, 0600);
-
 static int n5_board_get_temp(struct thermal_zone_device *tz, int *temp)
 {
 	struct n5_board *b = thermal_zone_device_priv(tz);
-	int test = READ_ONCE(test_temp);
 	int val = 0, ret;
 
-	if (test == 1) {
-		ret = -EIO;
-	} else if (test) {
-		val = test;
-		ret = 0;
-	} else {
-		ret = iio_read_channel_processed(b->chan, &val);
-	}
+	ret = iio_read_channel_processed(b->chan, &val);
 
 	if (ret >= 0 && val >= N5_BOARD_MIN && val <= N5_BOARD_MAX) {
 		if (b->bad > N5_BOARD_KEEP)
