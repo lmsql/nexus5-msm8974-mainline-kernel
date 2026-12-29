@@ -955,7 +955,8 @@ static int venus_sys_set_default_properties(struct venus_hfi_device *hdev)
 
 	/* HFI_PROPERTY_SYS_IDLE_INDICATOR is not supported beyond 8916 (HFI V1) */
 	if (IS_V1(hdev->core)) {
-		ret = venus_sys_set_idle_message(hdev, false);
+		/* venus_suspend_clocks() waits for the bit that this turns on */
+		ret = venus_sys_set_idle_message(hdev, !!hdev->core->held_pd);
 		if (ret)
 			dev_warn(dev, "setting idle response ON failed (%d)\n", ret);
 	}
@@ -1647,8 +1648,47 @@ power_off:
 	return 0;
 }
 
+static bool venus_idle_1xx(struct venus_hfi_device *hdev)
+{
+	bool idle;
+
+	mutex_lock(&hdev->lock);
+	idle = venus_are_queues_empty(hdev) == 1 &&
+	       (readl(hdev->core->cpu_cs_base + CPU_CS_SCIACMDARG0) &
+		CPU_CS_SCIACMDARG0_INIT_IDLE_MSG_MASK);
+	mutex_unlock(&hdev->lock);
+
+	return idle;
+}
+
+/* Only the clocks go off after this, the firmware stays where it is */
+static int venus_suspend_clocks(struct venus_core *core)
+{
+	struct venus_hfi_device *hdev = to_hfi_priv(core);
+	bool idle;
+
+	if (!hdev->power_enabled || hdev->suspended)
+		return 0;
+
+	if (readx_poll_timeout(venus_idle_1xx, hdev, idle, idle, 1000, 50000)) {
+		mutex_lock(&hdev->lock);
+		dev_warn_ratelimited(core->dev,
+				     "not idle, the clocks stay on: cmd %d msg %d ctrl %#x\n",
+				     venus_get_queue_size(hdev, IFACEQ_CMD_IDX),
+				     venus_get_queue_size(hdev, IFACEQ_MSG_IDX),
+				     readl(hdev->core->cpu_cs_base + CPU_CS_SCIACMDARG0));
+		mutex_unlock(&hdev->lock);
+		return -EBUSY;
+	}
+
+	return 0;
+}
+
 static int venus_suspend(struct venus_core *core)
 {
+	if (core->held_pd)
+		return venus_suspend_clocks(core);
+
 	if (IS_V3(core) || IS_V4(core) || IS_V6(core))
 		return venus_suspend_3xx(core);
 

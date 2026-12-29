@@ -372,6 +372,69 @@ static int vcodec_domains_get_v1(struct venus_core *core)
 					  &core->pmdomains);
 }
 
+static int core_pd_notify(struct notifier_block *nb, unsigned long action, void *data)
+{
+	struct venus_core *core = container_of(nb, struct venus_core, pd_nb);
+
+	if (action == GENPD_NOTIFY_OFF) {
+		WRITE_ONCE(core->pd_was_off, true);
+		wake_up_all(&core->pd_wq);
+	}
+
+	return NOTIFY_OK;
+}
+
+/*
+ * MSM8974: this power domain has no real off state. "Off" is only the reset of
+ * the core and of its IOMMU, and it saves nothing. The 3.4 kernel of the vendor
+ * never does it while the firmware runs: an idle core only loses its clocks.
+ * A quick reset, or the secure calls that go with it, can block the bus and
+ * hang a CPU for ever. So hold the domain, in system sleep too.
+ */
+static int core_hold_domain(struct venus_core *core)
+{
+	struct device *pd = core->opp_pmdomain->pd_devs[0];
+	int ret;
+
+	init_waitqueue_head(&core->pd_wq);
+	core->pd_nb.notifier_call = core_pd_notify;
+	ret = dev_pm_genpd_add_notifier(pd, &core->pd_nb);
+	if (ret)
+		return ret;
+
+	ret = pm_runtime_resume_and_get(pd);
+	if (ret) {
+		dev_pm_genpd_remove_notifier(pd);
+		return ret;
+	}
+	/* with device_set_awake_path() in venus_system_suspend() */
+	pd_to_genpd(pd->pm_domain)->flags |= GENPD_FLAG_ACTIVE_WAKEUP;
+	core->held_pd = pd;
+
+	return 0;
+}
+
+/* After a firmware crash the reset is wanted. The core must be suspended. */
+int venus_pm_cycle_domain(struct venus_core *core)
+{
+	bool off;
+	int ret;
+
+	if (!core->held_pd)
+		return 0;
+
+	WRITE_ONCE(core->pd_was_off, false);
+	pm_runtime_put_sync(core->held_pd);
+	off = wait_event_timeout(core->pd_wq, READ_ONCE(core->pd_was_off), msecs_to_jiffies(500));
+	usleep_range(1000, 1500);
+	/* the count goes up on an error too, the next call puts it back */
+	ret = pm_runtime_get_sync(core->held_pd);
+	if (ret < 0)
+		return ret;
+
+	return off ? 0 : -EBUSY;
+}
+
 static int core_get_v1(struct venus_core *core)
 {
 	const struct venus_resources *res = core->res;
@@ -401,18 +464,26 @@ static int core_get_v1(struct venus_core *core)
 			if (ret)
 				return ret;
 			ret = regulator_enable(core->mx);
-			if (ret)
+			if (ret) {
+				core->mx = NULL;
 				return ret;
+			}
 		}
 	}
 
 	ret = core_clks_get(core);
 	if (ret)
-		return ret;
+		goto err_mx;
 
 	ret = devm_pm_opp_set_clkname(core->dev, "core");
 	if (ret)
-		return ret;
+		goto err_mx;
+
+	if (core->opp_pmdomain && of_device_is_compatible(dev->of_node, "qcom,msm8974-venus")) {
+		ret = core_hold_domain(core);
+		if (ret)
+			goto err_mx;
+	}
 
 	if (!res->vcodec_pmdomains)
 		return 0;
@@ -420,9 +491,14 @@ static int core_get_v1(struct venus_core *core)
 	ret = vcodec_clks_get(core, dev, core->vcodec_clks,
 			      res->vcodec_clks);
 	if (ret)
-		return ret;
+		goto err_mx;
 
 	return 0;
+
+err_mx:
+	if (core->mx)
+		regulator_disable(core->mx);
+	return ret;
 }
 
 static int vcodec_domains_enable(struct venus_core *core)
@@ -489,6 +565,11 @@ err:
 
 static void core_put_v1(struct venus_core *core)
 {
+	if (core->held_pd) {
+		dev_pm_genpd_remove_notifier(core->held_pd);
+		pm_runtime_put_sync(core->held_pd);
+		core->held_pd = NULL;
+	}
 	if (core->mx)
 		regulator_disable(core->mx);
 }

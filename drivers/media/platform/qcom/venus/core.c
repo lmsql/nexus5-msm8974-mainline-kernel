@@ -85,6 +85,14 @@ static const struct hfi_core_ops venus_core_ops = {
 
 #define RPM_WAIT_FOR_IDLE_MAX_ATTEMPTS 10
 
+/* The firmware was not idle when the core should have gone to sleep */
+static void venus_idle_retry(struct work_struct *work)
+{
+	struct venus_core *core = container_of(work, struct venus_core, idle_retry.work);
+
+	pm_request_idle(core->dev);
+}
+
 static void venus_sys_error_handler(struct work_struct *work)
 {
 	struct venus_core *core =
@@ -111,7 +119,8 @@ static void venus_sys_error_handler(struct work_struct *work)
 
 	mutex_lock(&core->lock);
 
-	venus_shutdown(core);
+	if (!core->fw_down)
+		venus_shutdown(core);
 
 	if (test_bit(0, &core->dump_core)) {
 		venus_coredump(core);
@@ -119,6 +128,21 @@ static void venus_sys_error_handler(struct work_struct *work)
 	}
 
 	pm_runtime_put_sync(core->dev);
+
+	/*
+	 * Without a reset the secure call that starts the core again can hang
+	 * the CPU for ever: leave the firmware down and try again later. The
+	 * interrupt stays disabled as it was when this work was queued.
+	 */
+	ret = venus_pm_cycle_domain(core);
+	if (ret) {
+		core->fw_down = true;
+		mutex_unlock(&core->lock);
+		dev_warn_ratelimited(core->dev, "no reset of the core (%d), recovery waits\n", ret);
+		schedule_delayed_work(&core->work, msecs_to_jiffies(1000));
+		return;
+	}
+	core->fw_down = false;
 
 	for (i = 0; i < max_attempts; i++) {
 		if (!core->pmdomains ||
@@ -499,6 +523,7 @@ static int venus_probe(struct platform_device *pdev)
 	INIT_LIST_HEAD(&core->instances);
 	mutex_init(&core->lock);
 	INIT_DELAYED_WORK(&core->work, venus_sys_error_handler);
+	INIT_DELAYED_WORK(&core->idle_retry, venus_idle_retry);
 	init_waitqueue_head(&core->sys_err_done);
 
 	ret = hfi_create(core, &venus_core_ops);
@@ -568,6 +593,9 @@ static int venus_probe(struct platform_device *pdev)
 		goto err_of_depopulate;
 
 	ret = pm_runtime_put_sync(dev);
+	/* not idle yet: idle_retry puts the core to sleep later */
+	if (ret == -EBUSY && core->held_pd)
+		ret = 0;
 	if (ret) {
 		pm_runtime_get_noresume(dev);
 		goto err_of_depopulate;
@@ -590,6 +618,7 @@ err_firmware_deinit:
 err_runtime_disable:
 	pm_runtime_put_noidle(dev);
 	pm_runtime_disable(dev);
+	cancel_delayed_work_sync(&core->idle_retry);
 	pm_runtime_set_suspended(dev);
 	v4l2_device_unregister(&core->v4l2_dev);
 err_hfi_destroy:
@@ -625,6 +654,7 @@ static void venus_remove(struct platform_device *pdev)
 
 	pm_runtime_put_sync(dev);
 	pm_runtime_disable(dev);
+	cancel_delayed_work_sync(&core->idle_retry);
 
 	if (pm_ops->core_put)
 		pm_ops->core_put(core);
@@ -657,8 +687,14 @@ static __maybe_unused int venus_runtime_suspend(struct device *dev)
 	int ret;
 
 	ret = hfi_core_suspend(core);
-	if (ret)
+	if (ret) {
+		if (ret == -EBUSY && core->held_pd)
+			/* after 1 s, then more and more seldom, up to 64 s */
+			schedule_delayed_work(&core->idle_retry,
+					      HZ << min(core->idle_refused++, 6U));
 		return ret;
+	}
+	core->idle_refused = 0;
 
 	/*
 	 * The handler reads registers at once. A late interrupt while the
@@ -747,8 +783,18 @@ static __maybe_unused int venus_runtime_resume(struct device *dev)
 	return hfi_core_resume(core, false);
 }
 
+static __maybe_unused int venus_system_suspend(struct device *dev)
+{
+	struct venus_core *core = dev_get_drvdata(dev);
+
+	if (core->held_pd)
+		device_set_awake_path(core->held_pd);
+
+	return pm_runtime_force_suspend(dev);
+}
+
 static const struct dev_pm_ops venus_pm_ops = {
-	SET_SYSTEM_SLEEP_PM_OPS(pm_runtime_force_suspend,
+	SET_SYSTEM_SLEEP_PM_OPS(venus_system_suspend,
 				pm_runtime_force_resume)
 	SET_RUNTIME_PM_OPS(venus_runtime_suspend, venus_runtime_resume, NULL)
 };

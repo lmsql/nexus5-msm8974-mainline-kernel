@@ -207,6 +207,13 @@ struct venus_core {
 	void __iomem *aon_base;
 	int irq;
 	bool irq_off;	/* the clocks are off, see venus_runtime_suspend() */
+	struct device *held_pd;	/* MSM8974: kept on, see core_hold_domain() */
+	struct notifier_block pd_nb;
+	wait_queue_head_t pd_wq;
+	bool pd_was_off;
+	bool fw_down;	/* recovery: shut down, still waits for the reset */
+	struct delayed_work idle_retry;
+	unsigned int idle_refused;	/* times in a row */
 	struct clk *clks[VIDC_CLKS_NUM_MAX];
 	struct clk *vcodec_clks[VIDC_VCODEC_CLKS_NUM_MAX];
 	struct clk *vcodec0_clks[VIDC_VCODEC_CLKS_NUM_MAX];
