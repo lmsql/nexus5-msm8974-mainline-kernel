@@ -25,6 +25,7 @@
 #include <linux/of_platform.h>
 #include <linux/platform_device.h>
 #include <linux/pm.h>
+#include <linux/pm_domain.h>
 #include <linux/pm_runtime.h>
 #include <linux/firmware/qcom/qcom_scm.h>
 #include <linux/slab.h>
@@ -79,6 +80,11 @@ struct qcom_iommu_cfg {
 	bool				 no_afe;
 	/* context banks lose their state over GDSC power collapse */
 	bool				 ctx_restore;
+	/*
+	 * The master keeps the power domain on and its firmware running while
+	 * the clocks are off: program nothing again unless the domain was off.
+	 */
+	bool				 keep_state;
 	/* the micro-MMU must be halted while its registers are programmed */
 	bool				 halt;
 	/* faulting transactions must terminate rather than stall */
@@ -93,6 +99,8 @@ struct qcom_iommu_dev {
 	/* IOMMU core code handle */
 	struct iommu_device	 iommu;
 	struct device		*dev;
+	struct notifier_block	 pd_nb;
+	bool			 state_valid;	/* programmed since the domain was last off */
 	const struct qcom_iommu_cfg *cfg;
 	struct clk_bulk_data clks[CLK_NUM];
 	void __iomem		*local_base;
@@ -1041,6 +1049,21 @@ static bool qcom_iommu_has_secure_context(struct qcom_iommu_dev *qcom_iommu)
 	return false;
 }
 
+static int qcom_iommu_pd_notify(struct notifier_block *nb, unsigned long action, void *data)
+{
+	struct qcom_iommu_dev *qcom_iommu = container_of(nb, struct qcom_iommu_dev, pd_nb);
+
+	if (action == GENPD_NOTIFY_OFF)
+		WRITE_ONCE(qcom_iommu->state_valid, false);
+
+	return NOTIFY_OK;
+}
+
+static void qcom_iommu_pd_unwatch(void *dev)
+{
+	dev_pm_genpd_remove_notifier(dev);
+}
+
 static int qcom_iommu_device_probe(struct platform_device *pdev)
 {
 	struct device_node *child;
@@ -1121,6 +1144,16 @@ static int qcom_iommu_device_probe(struct platform_device *pdev)
 
 	platform_set_drvdata(pdev, qcom_iommu);
 
+	if (qcom_iommu->cfg && qcom_iommu->cfg->keep_state) {
+		qcom_iommu->pd_nb.notifier_call = qcom_iommu_pd_notify;
+		ret = dev_pm_genpd_add_notifier(dev, &qcom_iommu->pd_nb);
+		if (ret)
+			return ret;
+		ret = devm_add_action_or_reset(dev, qcom_iommu_pd_unwatch, dev);
+		if (ret)
+			return ret;
+	}
+
 	ret = devm_pm_runtime_enable(dev);
 	if (ret)
 		return ret;
@@ -1182,6 +1215,9 @@ static int __maybe_unused qcom_iommu_resume(struct device *dev)
 	if (ret < 0)
 		return ret;
 
+	if (READ_ONCE(qcom_iommu->state_valid))
+		return 0;
+
 	if (qcom_iommu->non_secure) {
 		ret = qcom_iommu_reset_ns(qcom_iommu);
 		if (ret)
@@ -1203,6 +1239,9 @@ static int __maybe_unused qcom_iommu_resume(struct device *dev)
 				qcom_iommu_program_ctx(qcom_iommu, ctx);
 		}
 	}
+
+	if (qcom_iommu->cfg && qcom_iommu->cfg->keep_state)
+		WRITE_ONCE(qcom_iommu->state_valid, true);
 
 	return ret;
 }
@@ -1317,6 +1356,7 @@ static const struct qcom_iommu_cfg msm8974_venus_cfg = {
 	.fmt = ARM_V7S,
 	.no_afe = true,
 	.ctx_restore = true,
+	.keep_state = true,
 	.bfb = msm8974_venus_bfb,
 	.num_bfb = ARRAY_SIZE(msm8974_venus_bfb),
 };
