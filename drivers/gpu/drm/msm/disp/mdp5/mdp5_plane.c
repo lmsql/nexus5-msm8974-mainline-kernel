@@ -893,8 +893,9 @@ static int mdp5_plane_mode_set(struct drm_plane *plane,
 	src_w = src_w >> 16;
 	src_h = src_h >> 16;
 
-	src_img_w = min(fb->width, src_w);
-	src_img_h = min(fb->height, src_h);
+	/* the whole image, the crop lies in it at src_x, src_y */
+	src_img_w = fb->width;
+	src_img_h = fb->height;
 
 	DBG("%s: FB[%u] %u,%u,%u,%u -> CRTC[%u] %d,%d,%u,%u", plane->name,
 			fb->base.id, src_x, src_y, src_w, src_h,
@@ -909,7 +910,6 @@ static int mdp5_plane_mode_set(struct drm_plane *plane,
 		 */
 		crtc_w /= 2;
 		src_w /= 2;
-		src_img_w /= 2;
 	}
 
 	ret = calc_scalex_steps(plane, pix_format, src_w, crtc_w, step.x);
