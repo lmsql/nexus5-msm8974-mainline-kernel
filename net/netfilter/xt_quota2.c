@@ -29,14 +29,18 @@
 #define ULOG_PREFIX_LEN	32
 
 /* Format of the ULOG packets passed through netlink */
+/*
+ * Android reads this with the layout of a 64-bit kernel, whatever the kernel is,
+ * and drops anything shorter: use fixed sizes here.
+ */
 typedef struct ulog_packet_msg {
-	unsigned long mark;
-	long timestamp_sec;
-	long timestamp_usec;
+	aligned_u64 mark;
+	aligned_s64 timestamp_sec;
+	aligned_s64 timestamp_usec;
 	unsigned int hook;
 	char indev_name[IFNAMSIZ];
 	char outdev_name[IFNAMSIZ];
-	size_t data_len;
+	aligned_u64 data_len;
 	char prefix[ULOG_PREFIX_LEN];
 	unsigned char mac_len;
 	unsigned char mac[ULOG_MAC_LEN];
