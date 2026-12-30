@@ -556,17 +556,17 @@ static u32 a3xx_get_rptr(struct msm_gpu *gpu, struct msm_ringbuffer *ring)
 }
 
 /*
- * Memory and OCMEM speed by GPU step; nothing while it is off.  Below 450 MHz
- * these are the numbers of the stock msm8974-v2.2.dtsi.  Stock has two bus
- * levels for each of these clocks and its governor uses the lower one.
+ * Memory and OCMEM speed by GPU step; nothing while it is off.  These
+ * are the numbers of the stock msm8974-v2.2.dtsi.  Below 450 MHz stock has two
+ * bus levels for each clock and its governor uses the lower one.
  */
 static struct icc_path *n5_gfx_path, *n5_ocmem_path;
 
 static void n5_vote(unsigned long freq)
 {
 	static u32 last_gfx = ~0, last_ocmem = ~0;
-	u32 gfx = !freq ? 0 : freq > 389000000 ? 6400 : freq > 200000000 ? 4656 : 2400;
-	u32 ocmem = !freq ? 0 : freq > 389000000 ? 7600 : freq > 200000000 ? 5120 : 3000;
+	u32 gfx = !freq ? 0 : freq > 389000000 ? 7464 : freq > 200000000 ? 4656 : 2400;
+	u32 ocmem = !freq ? 0 : freq > 389000000 ? 6400 : freq > 200000000 ? 5120 : 3000;
 
 	if (!n5_gfx_path)
 		return;
@@ -661,7 +661,7 @@ static struct msm_gpu *a3xx_gpu_init(struct drm_device *dev)
 	 * only while somebody votes for bandwidth. Without it the controller reads
 	 * as zero and the secure world refuses the lock (-EIO), so vote first.
 	 */
-	ret = icc_set_bw(ocmem_icc_path, 0, MBps_to_icc(7600));
+	ret = icc_set_bw(ocmem_icc_path, 0, MBps_to_icc(6400));
 	if (ret)
 		goto fail;
 
@@ -684,7 +684,7 @@ static struct msm_gpu *a3xx_gpu_init(struct drm_device *dev)
 	 * frequency by the bus width (8). We'll want to scale this later on to
 	 * improve battery life.
 	 */
-	icc_set_bw(icc_path, 0, MBps_to_icc(6400));	/* until the first n5_pm_suspend */
+	icc_set_bw(icc_path, 0, MBps_to_icc(7464));	/* until the first n5_pm_suspend */
 	n5_ocmem_path = ocmem_icc_path;
 	n5_gfx_path = icc_path;
 
