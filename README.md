@@ -75,17 +75,6 @@ Everything under "Works" ran on a real Nexus 5. We have three.
 - **Slimport video output:** we had no adapter to test it with, so it stays out of this release
 - **Widevine:** a closed Google binary that we have no licence to redistribute, so it is not included. Do not expect protected video from streaming services to play
 
-### Not tested
-
-- Google apps, which are not included. Do not expect Play Integrity and banking apps to work
-- Bluetooth headset in a call
-- Wake-up by a call or an SMS
-- Wireless charging
-- Battery life over a whole day
-- Factory reset from the Android settings. Use the recovery
-- Forced power-off by heat. The limits are set, but we never drove a phone that far
-- Nexus 5 with the older chip (MSM8974 v2.0 or v2.1). Ours all have v2.2
-
 ## Building
 
 Tested with clang and LLD 21.1.8 on Ubuntu 26.04. Besides these it needs `make gcc flex bison bc perl python3 libssl-dev libelf-dev xz-utils kmod`.
