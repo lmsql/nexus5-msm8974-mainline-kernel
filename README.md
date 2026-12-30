@@ -57,10 +57,6 @@ Everything under "Works" ran on a real Nexus 5. We have three.
 
 ### Works, with limits
 
-- **Hotspot on 5 GHz:** runs 20 MHz wide, and starts only once the phone knows its country, for example from a mobile network. The one on 2.4 GHz starts without
-- **Wired headphones:** the ROM shows no icon for them
-- **Headset microphone:** recorded, but weakly. We only had old headsets to try
-- **1080p recording:** drops frames when the phone gets hot
 - **Hidden objects in games:** the driver can say that an object is hidden while it is visible (occlusion queries). A game that asks could leave it out
 - **Shadows and decals in games:** could sit slightly off in some games, because the graphics driver applies the slope part of polygon offset too strongly. We measured it with a test program and have not seen it in a real game
 - **Coloured specks in 3DMark:** small ones in the opening scene of the Sling Shot demo. Very probably a fault of our graphics driver. We have not seen them anywhere else so far, and do not know the cause yet
