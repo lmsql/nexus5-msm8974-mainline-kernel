@@ -1422,7 +1422,7 @@
 				gpu_slow1: gpu-slow { temperature = <80000>; hysteresis = <2000>; type = "passive"; };
 			};
 			cooling-maps {
-				map0 { trip = <&gpu_slow1>; cooling-device = <&gpu THERMAL_NO_LIMIT 2>; }; /* down to 200 MHz, not 27: the CPU has its own limits */
+				map0 { trip = <&gpu_slow1>; cooling-device = <&gpu THERMAL_NO_LIMIT 3>; }; /* down to 200 MHz, not 27: the CPU has its own limits */
 			};
 		};
 		gpu-bottom-thermal {
@@ -1430,7 +1430,7 @@
 				gpu_slow2: gpu-slow { temperature = <80000>; hysteresis = <2000>; type = "passive"; };
 			};
 			cooling-maps {
-				map0 { trip = <&gpu_slow2>; cooling-device = <&gpu THERMAL_NO_LIMIT 2>; }; /* down to 200 MHz, not 27: the CPU has its own limits */
+				map0 { trip = <&gpu_slow2>; cooling-device = <&gpu THERMAL_NO_LIMIT 3>; }; /* down to 200 MHz, not 27: the CPU has its own limits */
 			};
 		};
 	};
@@ -1491,8 +1491,12 @@
 	mode-recovery = <0x77665502>;
 };
 
-/* the third step of the stock kernel; the RPM picks the voltage by itself (1.030 V, as measured on 6.16) */
+/* the upper steps of the stock kernel on msm8974 v2.2; the RPM picks the voltage by itself (0.970 V and 1.030 V, measured) */
 &gpu_opp_table {
+	opp-389000000 {
+		opp-hz = /bits/ 64 <389000000>;
+	};
+
 	opp-450000000 {
 		opp-hz = /bits/ 64 <450000000>;
 	};
