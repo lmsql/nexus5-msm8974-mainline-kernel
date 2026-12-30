@@ -66,7 +66,6 @@ Everything under "Works" ran on a real Nexus 5. We have three.
 - **Coloured specks in 3DMark:** small ones in the opening scene of the Sling Shot demo. Very probably a fault of our graphics driver. We have not seen them anywhere else so far, and do not know the cause yet
 - **Antialiasing (MSAA):** 4 samples are reported because Chrome needs that, but 1 is drawn
 - **VLC:** the very first video takes over 3 minutes to start, while VLC builds its list of fonts
-- **GPS:** one of our three phones gets no fix. Its signal is much weaker, so we think it is that phone's hardware
 - **Chip firmware:** the vendor stopped supporting this phone in October 2016. We do the best we can to keep it going: the kernel and drivers are new, but the closed chip firmware is still the old one. The vendor patch level in Settings (April 2025) is just a leftover fixed value
 - **Encryption keys:** kept by software, not by the secure part of the chip
 
