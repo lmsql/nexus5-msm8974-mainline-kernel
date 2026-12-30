@@ -12,7 +12,8 @@ Back up the modem partitions (`modemst1`, `modemst2`, `fsg`, `persist`) before y
 
 ## What the commits add
 
-- CPU, L2, memory, bus and GPU speed scaling with the voltages of the stock kernel, and stock's heat, battery and charging limits
+- CPU, L2, memory, bus and GPU speed scaling with the voltages of the stock kernel, and stock's heat, battery and charging limits. The CPU speeds up when you touch the screen
+- GPU at stock's four speeds (200, 320, 389 and 450 MHz), with stock's memory speed at each. 389 MHz is used only on phones with the MSM8974 v2.2, as in stock
 - Display with its own panel driver (JDI panel with an Orise controller), rotator and overlays, GPU, both behind the IOMMU
 - Sound over the ADSP and the WCD9320 codec: speaker, earpiece, headphones, microphones, voice calls
 - Both cameras, focus motor, image stabiliser, flash LED, post processor and JPEG encoder
@@ -22,18 +23,7 @@ Back up the modem partitions (`modemst1`, `modemst2`, `fsg`, `persist`) before y
 - Sleep, with wake-up by power key, cover, charger and Wi-Fi
 - What Android expects and mainline does not have: per-interface IPv6 route tables, `xt_quota2`, IDLETIMER messages, per-UID statistics, an ashmem shim for memfd
 
-## New in r6
-
-r6 is the first version we give away. Against r5, the last one that ran on our own phones only:
-
-- GPU: stock's 389 MHz step between 320 and 450 MHz, and stock's memory speed at every step. The step is used only on phones with the MSM8974 v2.2, as in stock
-- GPU: slows down from 80 °C instead of 70, the same as the CPU
-- GPU: its IOMMU stays on for 20 ms after a buffer is freed. About 12 % more pictures per second in GFXBench T-Rex
-- GPU: long work is no longer taken for a hang
-- Sensors: 3.00 V asked for, as in stock
-- OpenGL: faster large shaders (GFXBench ALU 2 about 50 to 60 % faster), a guard band, and 23 fixes from newer Mesa. Two of them cure errors we saw in our own checks: drawings lost after `glGenerateMipmap`, and transform feedback without a position that wrote nothing
-- The CPU speeds up when you touch the screen
-- Wi-Fi starts with a country that has 5 GHz channels, so known 5 GHz networks are joined sooner after a start
+Outside the kernel, `nexus5/android` has our changes to Mesa: faster large shaders, a guard band, and 23 fixes from newer Mesa.
 
 ## What works
 
