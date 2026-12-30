@@ -17,7 +17,7 @@ Back up the modem partitions (`modemst1`, `modemst2`, `fsg`, `persist`) before y
 - Sound over the ADSP and the WCD9320 codec: speaker, earpiece, headphones, microphones, voice calls
 - Both cameras, focus motor, image stabiliser, flash LED, post processor and JPEG encoder
 - Hardware video encoding and decoding (Venus)
-- Wi-Fi with WPA3 (client and hotspot), Bluetooth, NFC, modem, GPS
+- Wi-Fi with WPA3 (client and hotspot, both 2.4 GHz and 5 GHz), Bluetooth, NFC, modem, GPS
 - Sensors, and a step counter that runs in the motion chip
 - Sleep, with wake-up by power key, cover, charger and Wi-Fi
 - What Android expects and mainline does not have: per-interface IPv6 route tables, `xt_quota2`, IDLETIMER messages, per-UID statistics, an ashmem shim for memfd
@@ -72,6 +72,7 @@ Everything under "Works" ran on a real Nexus 5. We have three.
 - **Headset microphone:** recorded, but weakly. We only had old headsets to try
 - **1080p recording:** drops frames when the phone gets hot
 - **Hidden objects in games:** the driver can say that an object is hidden while it is visible (occlusion queries). A game that asks could leave it out
+- **Shadows and decals in games:** could sit slightly off in some games, because the graphics driver applies the slope part of polygon offset too strongly. We measured it with a test program and have not seen it in a real game
 - **Coloured specks in 3DMark:** small ones in the opening scene of the Sling Shot demo. Very probably a fault of our graphics driver. We have not seen them anywhere else so far, and do not know the cause yet
 - **Antialiasing (MSAA):** 4 samples are reported because Chrome needs that, but 1 is drawn
 - **VLC:** the very first video takes over 3 minutes to start, while VLC builds its list of fonts
