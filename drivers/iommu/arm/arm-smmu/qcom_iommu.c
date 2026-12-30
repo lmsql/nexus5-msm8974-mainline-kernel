@@ -87,6 +87,8 @@ struct qcom_iommu_cfg {
 	bool				 keep_state;
 	/* the micro-MMU must be halted while its registers are programmed */
 	bool				 halt;
+	/* stay on for this long after a map or an unmap, 0: power off at once */
+	unsigned int			 autosuspend_ms;
 	/* faulting transactions must terminate rather than stall */
 	bool				 no_stall;
 	const struct qcom_iommu_bfb_reg	*bfb;
@@ -146,6 +148,15 @@ static struct qcom_iommu_domain *to_qcom_iommu_domain(struct iommu_domain *dom)
 }
 
 static const struct iommu_ops qcom_iommu_ops;
+
+/* After TLB work: more of it may follow, see msm8974_gpu_cfg. */
+static void qcom_iommu_rpm_put(struct qcom_iommu_dev *qcom_iommu)
+{
+	if (qcom_iommu->cfg && qcom_iommu->cfg->autosuspend_ms)
+		pm_runtime_put_autosuspend(qcom_iommu->dev);
+	else
+		pm_runtime_put_sync(qcom_iommu->dev);
+}
 
 static struct qcom_iommu_ctx * to_ctx(struct qcom_iommu_domain *d, unsigned asid)
 {
@@ -709,7 +720,7 @@ static size_t qcom_iommu_unmap(struct iommu_domain *domain, unsigned long iova,
 	spin_lock_irqsave(&qcom_domain->pgtbl_lock, flags);
 	ret = ops->unmap_pages(ops, iova, pgsize, pgcount, gather);
 	spin_unlock_irqrestore(&qcom_domain->pgtbl_lock, flags);
-	pm_runtime_put_sync(qcom_domain->iommu->dev);
+	qcom_iommu_rpm_put(qcom_domain->iommu);
 
 	return ret;
 }
@@ -724,7 +735,7 @@ static void qcom_iommu_flush_iotlb_all(struct iommu_domain *domain)
 
 	pm_runtime_get_sync(qcom_domain->iommu->dev);
 	qcom_iommu_tlb_sync(pgtable->cookie);
-	pm_runtime_put_sync(qcom_domain->iommu->dev);
+	qcom_iommu_rpm_put(qcom_domain->iommu);
 }
 
 /*
@@ -752,7 +763,7 @@ static int qcom_iommu_iotlb_sync_map(struct iommu_domain *domain,
 		qcom_iommu_tlb_sync(pgtable->cookie);
 	}
 	spin_unlock_irqrestore(&qcom_domain->pgtbl_lock, flags);
-	pm_runtime_put_sync(qcom_domain->iommu->dev);
+	qcom_iommu_rpm_put(qcom_domain->iommu);
 
 	return 0;
 }
@@ -1154,6 +1165,11 @@ static int qcom_iommu_device_probe(struct platform_device *pdev)
 			return ret;
 	}
 
+	if (qcom_iommu->cfg && qcom_iommu->cfg->autosuspend_ms) {
+		pm_runtime_set_autosuspend_delay(dev, qcom_iommu->cfg->autosuspend_ms);
+		pm_runtime_use_autosuspend(dev);
+	}
+
 	ret = devm_pm_runtime_enable(dev);
 	if (ret)
 		return ret;
@@ -1282,6 +1298,12 @@ static const struct qcom_iommu_sid msm8974_gpu_sids[] = {
 };
 
 static const struct qcom_iommu_cfg msm8974_gpu_cfg = {
+	/*
+	 * Freeing a buffer while the GPU sleeps turns the IOMMU on, and with it
+	 * clocks that the RPM must confirm.  Programs free hundreds in a row:
+	 * do that once for all of them, as arm-smmu does.
+	 */
+	.autosuspend_ms = 20,
 	.no_stall = true,
 	.fmt = ARM_V7S,
 	.no_afe = true,
