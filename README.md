@@ -73,7 +73,6 @@ Everything under "Works" ran on a real Nexus 5. We have three.
 ### Does not work
 
 - **Slimport video output:** not in this release
-- **VoLTE:** our zip has no part for it
 - **Widevine:** not included, so do not expect protected video from streaming services to play
 - **OpenGL ES 3.1 and Vulkan:** not available, as on stock
 
