@@ -65,7 +65,6 @@ Everything under "Works" ran on a real Nexus 5. We have three.
 - **Shadows and decals in games:** could sit slightly off in some games, because the graphics driver applies the slope part of polygon offset too strongly. We measured it with a test program and have not seen it in a real game
 - **Coloured specks in 3DMark:** small ones in the opening scene of the Sling Shot demo. Very probably a fault of our graphics driver. We have not seen them anywhere else so far, and do not know the cause yet
 - **Antialiasing (MSAA):** 4 samples are reported because Chrome needs that, but 1 is drawn
-- **VLC:** the very first video takes over 3 minutes to start, while VLC builds its list of fonts
 - **Chip firmware:** the vendor stopped supporting this phone in October 2016. We do the best we can to keep it going: the kernel and drivers are new, but the closed chip firmware is still the old one. The vendor patch level in Settings (April 2025) is just a leftover fixed value
 - **Encryption keys:** kept by software, not by the secure part of the chip
 
@@ -153,7 +152,6 @@ Good to know:
 
 - You can format data in TWRP later too. The next start then takes 3 to 4 minutes again.
 - The zip can be installed again over itself without formatting. Your data stays.
-- VLC: the very first video takes over 3 minutes to start and looks like a hang. VLC is building its list of fonts.
 - Google apps are not included.
 - VoLTE from acroreiser's ROM does not work with our zip.
 - Android's security patch level is December 2026. The vendor level in Settings (April 2025) is a fixed value of ours, not a patch date: the firmware of the chips is as old as the stock ROM.
