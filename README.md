@@ -27,6 +27,8 @@ Outside the kernel, `nexus5/android` has our changes to Mesa: faster large shade
 
 ## What works
 
+Pretty much everything the original Nexus 5 had. Plus much, much more.
+
 Everything under "Works" ran on a real Nexus 5. We have three.
 
 ### Works
