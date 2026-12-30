@@ -59,6 +59,18 @@ static int disable_pwrrail(struct msm_gpu *gpu)
 	return 0;
 }
 
+/*
+ * The stock device trees of the boards with msm8974 v2.0 and v2.1 have no
+ * 389 MHz step.  It stays in the table there, because the cooling maps count
+ * the steps, but the GPU runs at 320 MHz instead.
+ */
+bool n5_no_389 = false;
+
+unsigned long n5_step(unsigned long rate)
+{
+	return n5_no_389 && rate == 389000000 ? 320000000 : rate;
+}
+
 /* The speed to wake up at: what devfreq last chose, within the current limits (thermal, sysfs) */
 unsigned long n5_start_rate(struct msm_gpu *gpu)
 {
@@ -83,7 +95,7 @@ unsigned long n5_start_rate(struct msm_gpu *gpu)
 			return gpu->fast_rate;
 	}
 	dev_pm_opp_put(opp);
-	return rate;
+	return n5_step(rate);
 }
 
 static int enable_clk(struct msm_gpu *gpu)

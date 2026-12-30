@@ -7,6 +7,9 @@
  * Copyright (c) 2014 The Linux Foundation. All rights reserved.
  */
 
+#include <linux/soc/qcom/smem.h>
+#include <linux/soc/qcom/socinfo.h>
+
 #include "a3xx_gpu.h"
 
 #define A3XX_INT0_MASK \
@@ -593,7 +596,7 @@ static int n5_pm_resume(struct msm_gpu *gpu)
 
 static void n5_set_freq(struct msm_gpu *gpu, struct dev_pm_opp *opp, bool suspended)
 {
-	unsigned long freq = dev_pm_opp_get_freq(opp);
+	unsigned long freq = n5_step(dev_pm_opp_get_freq(opp));
 	bool up = freq > clk_get_rate(gpu->core_clk);
 
 	if (suspended)		/* n5_start_rate() picks it up at the resume */
@@ -612,6 +615,17 @@ static int n5_pm_suspend(struct msm_gpu *gpu)
 	if (!ret)
 		n5_vote(0);
 	return ret;
+}
+
+/* Which msm8974 is it?  Without an answer take it for an old one. */
+static void n5_board_steps(struct device *dev)
+{
+	struct socinfo *info = qcom_smem_get(QCOM_SMEM_HOST_ANY, SMEM_HW_SW_BUILD_ID, NULL);
+	u32 ver = IS_ERR(info) ? 0 : le32_to_cpu(info->ver);
+
+	n5_no_389 = ver < 0x20002;
+	dev_info(dev, "msm8974 v%u.%u: %s 389 MHz step\n", ver >> 16, ver & 0xffff,
+		 n5_no_389 ? "without the" : "with the");
 }
 
 static struct msm_gpu *a3xx_gpu_init(struct drm_device *dev)
@@ -685,6 +699,7 @@ static struct msm_gpu *a3xx_gpu_init(struct drm_device *dev)
 	 * improve battery life.
 	 */
 	icc_set_bw(icc_path, 0, MBps_to_icc(7464));	/* until the first n5_pm_suspend */
+	n5_board_steps(&pdev->dev);
 	n5_ocmem_path = ocmem_icc_path;
 	n5_gfx_path = icc_path;
 

@@ -696,6 +696,8 @@ static inline void gpu_write64(struct msm_gpu *gpu, u32 reg, u64 val)
 
 int msm_gpu_pm_suspend(struct msm_gpu *gpu);
 int msm_gpu_pm_resume(struct msm_gpu *gpu);
+extern bool n5_no_389;
+unsigned long n5_step(unsigned long rate);
 unsigned long n5_start_rate(struct msm_gpu *gpu);
 
 void msm_gpu_show_fdinfo(struct msm_gpu *gpu, struct msm_context *ctx,
