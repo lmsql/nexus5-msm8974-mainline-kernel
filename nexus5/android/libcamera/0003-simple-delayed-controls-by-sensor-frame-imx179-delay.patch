@@ -1,0 +1,722 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: lmsql <370903475+lmsql@users.noreply.github.com>
+Date: Sat, 26 Dec 2026 12:08:30 +0000
+Subject: [PATCH 3/6] simple: delayed controls by sensor frame, imx179 delays
+ 2/1/2, frame hook for the camera service
+
+---
+ include/libcamera/internal/delayed_controls.h |   6 +-
+ src/ipa/softisp/algorithms/agc.cpp            |   7 +
+ src/ipa/softisp/algorithms/awb.cpp            |  14 ++
+ src/ipa/softisp/algorithms/ccm.cpp            |  16 +-
+ src/ipa/softisp/algorithms/ccm.h              |   1 +
+ src/ipa/softisp/algorithms/n5locus.h          |  62 ++++++++
+ src/libcamera/delayed_controls.cpp            |  23 ++-
+ src/libcamera/pipeline/simple/simple.cpp      |  16 +-
+ .../sensor/camera_sensor_properties.cpp       |  11 ++
+ src/libcamera/software_isp/debayer_cpu.cpp    | 142 +++++++++++++++++-
+ src/libcamera/software_isp/debayer_cpu.h      |   8 +-
+ src/libcamera/software_isp/n5shade_table.h    |  20 +++
+ src/libcamera/v4l2_videodevice.cpp            |   2 +-
+ 13 files changed, 313 insertions(+), 15 deletions(-)
+ create mode 100755 src/ipa/softisp/algorithms/n5locus.h
+ create mode 100755 src/libcamera/software_isp/n5shade_table.h
+
+diff --git a/include/libcamera/internal/delayed_controls.h b/include/libcamera/internal/delayed_controls.h
+index 692b8ed..95e2dc5 100644
+--- a/include/libcamera/internal/delayed_controls.h
++++ b/include/libcamera/internal/delayed_controls.h
+@@ -9,6 +9,7 @@
+ 
+ #include <array>
+ #include <stdint.h>
++#include <optional>
+ #include <unordered_map>
+ 
+ #include <libcamera/base/object.h>
+@@ -32,7 +33,7 @@ public:
+ 
+ 	void reset();
+ 
+-	bool push(const ControlList &controls);
++	bool push(const ControlList &controls, std::optional<uint32_t> request = {});
+ 	ControlList get(uint32_t sequence);
+ 
+ 	void applyControls(uint32_t sequence);
+@@ -75,6 +76,9 @@ private:
+ 	std::unordered_map<const ControlId *, ControlParams> controlParams_;
+ 	unsigned int maxDelay_;
+ 
++	/* hammerhead: the request whose values wait at each place of the queue */
++	std::array<uint32_t, listSize> requests_;
++
+ 	uint32_t queueCount_;
+ 	uint32_t writeCount_;
+ 	/* \todo Evaluate if we should index on ControlId * or unsigned int */
+diff --git a/src/ipa/softisp/algorithms/agc.cpp b/src/ipa/softisp/algorithms/agc.cpp
+index ea234bc..4ea1cea 100644
+--- a/src/ipa/softisp/algorithms/agc.cpp
++++ b/src/ipa/softisp/algorithms/agc.cpp
+@@ -103,6 +103,13 @@ void Agc::process(IPAContext &context,
+ 	} else {
+ 		agc_.process(context.configuration.agc, context.activeState.agc, frameContext.agc, {}, metadata);
+ 	}
++
++	/* hammerhead: say what the sensor used for this picture, not what was asked for it. */
++	if (frameContext.sensor.exposure) {
++		metadata.set(controls::ExposureTime, static_cast<int32_t>(utils::Duration(
++			context.configuration.agc.lineDuration * frameContext.sensor.exposure).get<std::micro>()));
++		metadata.set(controls::AnalogueGain, static_cast<float>(frameContext.sensor.gain));
++	}
+ }
+ 
+ REGISTER_IPA_ALGORITHM(Agc, "Agc")
+diff --git a/src/ipa/softisp/algorithms/awb.cpp b/src/ipa/softisp/algorithms/awb.cpp
+index fb9bcb0..5c4ebd5 100644
+--- a/src/ipa/softisp/algorithms/awb.cpp
++++ b/src/ipa/softisp/algorithms/awb.cpp
+@@ -7,6 +7,8 @@
+ 
+ #include "awb.h"
+ 
++#include "n5locus.h"
++
+ #include <stdint.h>
+ 
+ #include <libcamera/base/log.h>
+@@ -108,6 +110,18 @@ void Awb::prepare(IPAContext &context,
+ {
+ 	awbAlgo_.prepare(context.activeState.awb, frameContext.awb);
+ 
++	if (frameContext.awb.autoEnabled) {
++		/* Nexus 5: onto the white balance line of the stock camera */
++		double r = frameContext.awb.gains.r() / frameContext.awb.gains.g();
++		double b = frameContext.awb.gains.b() / frameContext.awb.gains.g();
++		unsigned int ct = 0;
++		if (r > 0.2 && b > 0.2) {
++			n5locus::snap(&r, &b, &ct);
++			frameContext.awb.gains = RGB<double>({ r, 1.0, b });
++			frameContext.awb.colourTemperature = ct;
++		}
++	}
++
+ 	params->gains = frameContext.awb.gains;
+ }
+ 
+diff --git a/src/ipa/softisp/algorithms/ccm.cpp b/src/ipa/softisp/algorithms/ccm.cpp
+index 0390744..2693b23 100644
+--- a/src/ipa/softisp/algorithms/ccm.cpp
++++ b/src/ipa/softisp/algorithms/ccm.cpp
+@@ -8,6 +8,8 @@
+ 
+ #include "ccm.h"
+ 
++#include "n5locus.h"
++
+ #include "libcamera/internal/matrix.h"
+ 
+ namespace libcamera {
+@@ -46,8 +48,13 @@ void Ccm::queueRequest(IPAContext &context,
+ 		       const ControlList &controls)
+ {
+ 	/* Nothing to do here, the ccm will be calculated in prepare() */
+-	if (frameContext.awb.autoEnabled)
++	if (frameContext.awb.autoEnabled) {
++		n5Hand_ = false;
+ 		return;
++	}
++
++	/* Nexus 5: a matrix given by the app (Camera2 colour correction transform) is used as it is */
++	n5Hand_ = controls.get(controls::ColourCorrectionMatrix).has_value();
+ 
+ 	ccmAlgo_.queueRequest(context.activeState.ccm, frameContext.ccm, controls);
+ }
+@@ -55,9 +62,16 @@ void Ccm::queueRequest(IPAContext &context,
+ void Ccm::prepare(IPAContext &context, const uint32_t frame,
+ 		  IPAFrameContext &frameContext, [[maybe_unused]] DebayerParams *params)
+ {
++	/* Nexus 5: with fixed gains (a photo keeps those of the preview) the matrix follows the gains too */
+ 	if (frameContext.awb.autoEnabled)
+ 		ccmAlgo_.prepare(context.activeState.ccm, frameContext.ccm,
+ 				 frame, frameContext.awb.colourTemperature);
++	else if (n5Hand_)
++		; /* frameContext.ccm holds the app's matrix */
++	else if (frameContext.awb.gains.g() > 0 && frameContext.awb.gains.b() > 0 && frameContext.awb.gains.r() > 0)
++		ccmAlgo_.prepare(context.activeState.ccm, frameContext.ccm, frame,
++				 n5locus::temperature(frameContext.awb.gains.r() / frameContext.awb.gains.g(),
++						      frameContext.awb.gains.b() / frameContext.awb.gains.g()));
+ 
+ 	/*
+ 	 * \todo: Split out combined matrix into individual parameters in
+diff --git a/src/ipa/softisp/algorithms/ccm.h b/src/ipa/softisp/algorithms/ccm.h
+index 2a2030a..f94d2bb 100644
+--- a/src/ipa/softisp/algorithms/ccm.h
++++ b/src/ipa/softisp/algorithms/ccm.h
+@@ -43,6 +43,7 @@ public:
+ 
+ private:
+ 	CcmAlgorithm<Q<4, 16>> ccmAlgo_;
++	bool n5Hand_ = false;
+ };
+ 
+ } /* namespace ipa::softisp::algorithms */
+diff --git a/src/ipa/softisp/algorithms/n5locus.h b/src/ipa/softisp/algorithms/n5locus.h
+new file mode 100755
+index 0000000..04e568e
+--- /dev/null
++++ b/src/ipa/softisp/algorithms/n5locus.h
+@@ -0,0 +1,62 @@
++/* SPDX-License-Identifier: LGPL-2.1-or-later */
++/*
++ * Nexus 5 (IMX179): the white balance of the stock camera, as recorded from its
++ * register writes under lamps of known colour (25 Dec): gains for red and blue
++ * (green 1) at 2500, 2700, about 3300, 4000 and 6500 K. The stock camera only
++ * ever uses gains on this line, and in warm light it leaves the picture warmer
++ * than a grey world estimate does.
++ */
++#pragma once
++
++#include <algorithm>
++#include <cmath>
++
++namespace n5locus {
++
++struct Point { double q, r, b; unsigned int ct; };
++/* q = ln(r / b) */
++static const Point kLine[] = {
++	{ -0.895, 1.242, 3.039, 2500 },
++	{ -0.732, 1.312, 2.727, 2700 },
++	{ -0.412, 1.550, 2.340, 3300 },
++	{ -0.313, 1.656, 2.266, 4000 },
++	{  0.187, 1.969, 1.633, 6500 },
++};
++
++static inline void at(double q, double *r, double *b, unsigned int *ct)
++{
++	const int n = sizeof(kLine) / sizeof(kLine[0]);
++	int i = 0;
++	while (i < n - 2 && q > kLine[i + 1].q)
++		i++;
++	double f = (q - kLine[i].q) / (kLine[i + 1].q - kLine[i].q);
++	f = std::clamp(f, -0.5, 1.5);
++	if (r)
++		*r = std::exp(std::log(kLine[i].r) + f * (std::log(kLine[i + 1].r) - std::log(kLine[i].r)));
++	if (b)
++		*b = std::exp(std::log(kLine[i].b) + f * (std::log(kLine[i + 1].b) - std::log(kLine[i].b)));
++	if (ct)
++		*ct = static_cast<unsigned int>(std::clamp(kLine[i].ct + f * (static_cast<double>(kLine[i + 1].ct) - kLine[i].ct), 2000.0, 8000.0));
++}
++
++/* From a grey world estimate to the gains the stock camera would use. */
++static inline void snap(double *r, double *b, unsigned int *ct)
++{
++	double q = std::log(*r / *b);
++	/*
++	 * measured without lens shading in the statistics: in warm light the stock result is warmer than grey world
++	 * by up to 0.14, elsewhere cooler by 0.03; with the shading in (red is lifted most) grey world reads 0.075 cooler
++	 */
++	q += 0.14 * std::clamp((-0.5 - q) / 0.4, 0.0, 1.0) + 0.045;
++	at(q, r, b, ct);
++}
++
++/* The colour temperature that belongs to gains already on the line. */
++static inline unsigned int temperature(double r, double b)
++{
++	unsigned int ct = 0;
++	at(std::log(r / b), nullptr, nullptr, &ct);
++	return ct;
++}
++
++} /* namespace n5locus */
+diff --git a/src/libcamera/delayed_controls.cpp b/src/libcamera/delayed_controls.cpp
+index 5b3ced4..d2eeaaa 100644
+--- a/src/libcamera/delayed_controls.cpp
++++ b/src/libcamera/delayed_controls.cpp
+@@ -7,6 +7,8 @@
+ 
+ #include "libcamera/internal/delayed_controls.h"
+ 
++#include <linux/v4l2-controls.h>
++
+ #include <libcamera/base/log.h>
+ 
+ #include <libcamera/controls.h>
+@@ -18,6 +20,12 @@
+  * \brief Helper to deal with controls that take effect with a delay
+  */
+ 
++/*
++ * hammerhead: called right after the start of a frame, with the number of the request whose exposure and gain
++ * the given frame will have. The camera service sets the colour circuit for the same frame there.
++ */
++extern "C" __attribute__((visibility("default"))) void (*n5_frame_hook)(uint32_t request, uint32_t frame) = nullptr;
++
+ namespace libcamera {
+ 
+ LOG_DEFINE_CATEGORY(DelayedControls)
+@@ -116,6 +124,7 @@ DelayedControls::DelayedControls(V4L2Device *device,
+ void DelayedControls::reset()
+ {
+ 	queueCount_ = 1;
++	requests_.fill(UINT32_MAX);
+ 	writeCount_ = 0;
+ 
+ 	/* Retrieve control as reported by the device. */
+@@ -146,8 +155,10 @@ void DelayedControls::reset()
+  *
+  * \returns true if \a controls are accepted, or false otherwise
+  */
+-bool DelayedControls::push(const ControlList &controls)
++bool DelayedControls::push(const ControlList &controls, std::optional<uint32_t> request)
+ {
++	requests_[queueCount_ % listSize] = request ? *request : requests_[(queueCount_ - 1) % listSize];
++
+ 	/* Copy state from previous frame. */
+ 	for (auto &ctrl : values_) {
+ 		Info &info = ctrl.second[queueCount_];
+@@ -271,6 +282,13 @@ void DelayedControls::applyControls(uint32_t sequence)
+ 		}
+ 	}
+ 
++	/* The request whose gain goes out now: the next frame is the first one made with its values. */
++	unsigned int shown = 0;
++	for (const auto &[id, param] : controlParams_)
++		if (id->id() == V4L2_CID_ANALOGUE_GAIN)
++			shown = std::max<int>(0, writeCount_ - (maxDelay_ - param.delay));
++	const uint32_t request = requests_[shown % listSize];
++
+ 	writeCount_ = sequence + 1;
+ 
+ 	while (writeCount_ > queueCount_) {
+@@ -280,6 +298,9 @@ void DelayedControls::applyControls(uint32_t sequence)
+ 	}
+ 
+ 	device_->setControls(&out);
++
++	if (n5_frame_hook && request != UINT32_MAX)
++		n5_frame_hook(request, sequence + 1);
+ }
+ 
+ } /* namespace libcamera */
+diff --git a/src/libcamera/pipeline/simple/simple.cpp b/src/libcamera/pipeline/simple/simple.cpp
+index df09e5f..b3df4f7 100644
+--- a/src/libcamera/pipeline/simple/simple.cpp
++++ b/src/libcamera/pipeline/simple/simple.cpp
+@@ -249,6 +249,7 @@ struct SimpleFrameInfo {
+ 	Request *request;
+ 	bool metadataRequired;
+ 	bool metadataProcessed;
++	std::optional<uint32_t> sensorFrame;	/* number of the sensor frame in the buffer */
+ };
+ 
+ class SimpleFrames
+@@ -399,6 +400,7 @@ public:
+ 	std::map<PixelFormat, std::vector<const Configuration *>> formats_;
+ 
+ 	std::unique_ptr<DelayedControls> delayedCtrls_;
++	std::optional<uint32_t> statsFrame_;
+ 
+ 	std::vector<std::unique_ptr<FrameBuffer>> conversionBuffers_;
+ 	struct RequestOutputs {
+@@ -1011,14 +1013,17 @@ void SimpleCameraData::imageBufferReady(FrameBuffer *buffer)
+ 
+ 		if (converter_)
+ 			converter_->queueBuffers(buffer, conversionQueue_.front().outputs);
+-		else
++		else {
+ 			/*
+ 			 * request->sequence() cannot be retrieved from `buffer' inside
+ 			 * queueBuffers because unique_ptr's make buffer->request() invalid
+ 			 * already here.
+ 			 */
++			if (SimpleFrameInfo *info = frameInfo_.find(request->sequence()))
++				info->sensorFrame = buffer->metadata().sequence;
+ 			swIsp_->queueBuffers(request->sequence(), buffer,
+ 					     conversionQueue_.front().outputs);
++		}
+ 
+ 		conversionQueue_.pop();
+ 		return;
+@@ -1082,12 +1087,16 @@ void SimpleCameraData::conversionOutputDone(FrameBuffer *buffer)
+ 
+ void SimpleCameraData::ispStatsReady(uint32_t frame, uint32_t bufferId)
+ {
++	/* The delayed controls count sensor frames, not requests: frames without a request move the two apart. */
++	const SimpleFrameInfo *info = frameInfo_.find(frame);
++	const bool known = frameStartEmitter_ && info && info->sensorFrame;
+ 	swIsp_->processStats(frame, bufferId,
+-			     delayedCtrls_->get(frame));
++			     delayedCtrls_->get(known ? *info->sensorFrame : frame));
+ }
+ 
+ void SimpleCameraData::metadataReady(uint32_t frame, const ControlList &metadata)
+ {
++	statsFrame_ = frame;	/* its sensor values come right after this */
+ 	SimpleFrameInfo *info = frameInfo_.find(frame);
+ 	if (!info)
+ 		return;
+@@ -1099,7 +1108,7 @@ void SimpleCameraData::metadataReady(uint32_t frame, const ControlList &metadata
+ 
+ void SimpleCameraData::setSensorControls(const ControlList &sensorControls)
+ {
+-	delayedCtrls_->push(sensorControls);
++	delayedCtrls_->push(sensorControls, statsFrame_);
+ 	/*
+ 	 * Directly apply controls now if there is no frameStart signal.
+ 	 *
+@@ -1775,6 +1784,7 @@ int SimplePipelineHandler::start(Camera *camera, [[maybe_unused]] const ControlL
+ 	video->bufferReady.connect(data, &SimpleCameraData::imageBufferReady);
+ 
+ 	data->delayedCtrls_->reset();
++	data->statsFrame_.reset();
+ 	if (frameStartEmitter) {
+ 		ret = frameStartEmitter->setFrameStartEnabled(true);
+ 		if (ret) {
+diff --git a/src/libcamera/sensor/camera_sensor_properties.cpp b/src/libcamera/sensor/camera_sensor_properties.cpp
+index fbe82d4..aa1f499 100644
+--- a/src/libcamera/sensor/camera_sensor_properties.cpp
++++ b/src/libcamera/sensor/camera_sensor_properties.cpp
+@@ -183,6 +183,17 @@ const CameraSensorProperties *CameraSensorProperties::get(const std::string &sen
+ 				.hblankDelay = 2
+ 			},
+ 		} },
++		{ "imx179", {
++			.unitCellSize = { 1400, 1400 },
++			.testPatternModes = { },
++			/* Measured on a Nexus 5: pictures against exposure and gain steps. */
++			.sensorDelays = {
++				.exposureDelay = 2,
++				.gainDelay = 1,
++				.vblankDelay = 2,
++				.hblankDelay = 2
++			},
++		} },
+ 		{ "imx214", {
+ 			.unitCellSize = { 1120, 1120 },
+ 			.testPatternModes = {
+diff --git a/src/libcamera/software_isp/debayer_cpu.cpp b/src/libcamera/software_isp/debayer_cpu.cpp
+index 6539c0f..2ca5b79 100644
+--- a/src/libcamera/software_isp/debayer_cpu.cpp
++++ b/src/libcamera/software_isp/debayer_cpu.cpp
+@@ -11,6 +11,10 @@
+ 
+ #include "debayer_cpu.h"
+ 
++#include <atomic>
++
++#include "n5shade_table.h"
++
+ #include <algorithm>
+ #include <stdlib.h>
+ #include <sys/ioctl.h>
+@@ -37,6 +41,13 @@ namespace libcamera {
+  * Implementation for CPU based debayering threads.
+  */
+ extern bool n5GraphicsBuffers;
++/* n5: one frame developed on the CPU while the sensor data goes to the GPU */
++static std::atomic<int> n5Once{ 0 };
++static std::vector<uint8_t> n5Side;
++extern "C" __attribute__((visibility("default"))) void n5_develop_once()
++{
++	n5Once = 1;
++}
+ 
+ class DebayerCpuThread : public Thread, public Object
+ {
+@@ -52,6 +63,7 @@ private:
+ 	void shiftLinePointers(const uint8_t *linePointers[], const uint8_t *src);
+ 	void memcpyNextLine(const uint8_t *linePointers[]);
+ 	void process2(uint32_t frame, const uint8_t *src, uint8_t *dst);
++	void shade(uint8_t *buf, const uint8_t *from, int pad = -1, size_t length = 0);
+ 	void process4(uint32_t frame, const uint8_t *src, uint8_t *dst);
+ 	void processHalf(uint32_t frame, const uint8_t *src, uint8_t *dst);
+ 	void processRaw(uint32_t frame, const uint8_t *src, uint8_t *dst);
+@@ -733,6 +745,20 @@ int DebayerCpu::configure(const StreamConfiguration &inputCfg,
+ 		    ~(inputConfig_.patternSize.height - 1);
+ 	window_.width = windowSize.width;
+ 	window_.height = windowSize.height;
++
++	{
++		/* n5: lens shading for the full size pictures (the small ones get it on the GPU) */
++		BayerFormat bf = BayerFormat::fromPixelFormat(inputCfg.pixelFormat);
++		const char *e = getenv("N5_SHADE");
++		shadeOn_ = !half_ && inputConfig_.bpp == 10 &&
++			   bf.packing == BayerFormat::Packing::CSI2 && !(e && *e == '0') &&
++			   inputCfg.size.width > 16 && inputCfg.size.height > 16;
++		shadeRedX_ = bf.order == BayerFormat::BGGR || bf.order == BayerFormat::GRBG;
++		shadeRedY_ = bf.order == BayerFormat::BGGR || bf.order == BayerFormat::GBRG;
++		shadeW_ = inputCfg.size.width;
++		shadeH_ = inputCfg.size.height;
++		shadeBase_ = nullptr;
++	}
+ 	if (raw_) /* n5: packed sensor data and the settings behind it */
+ 		outputConfig_.frameSize = window_.width * inputConfig_.bpp / 8 * window_.height + 4096;
+ 
+@@ -814,6 +840,68 @@ DebayerCpu::strideAndFrameSize(const PixelFormat &outputFormat, const Size &size
+ 	return std::make_tuple(info.stride(size.width, 0, 8), info.frameSize(size, 8));
+ }
+ 
++/*
++ * n5: brighten a copied line of packed 10 bit pixels towards the edges of the
++ * picture, as the stock camera does. buf holds the line with its padding,
++ * from points at the first pixel of the window in the input.
++ */
++void DebayerCpuThread::shade(uint8_t *buf, const uint8_t *from, int pad, size_t length)
++{
++	const DebayerCpu *d = debayer_;
++	if (!d->shadeOn_ || !d->shadeBase_ || from < d->shadeBase_)
++		return;
++
++	const unsigned int stride = d->inputConfig_.stride;
++	const size_t off = from - d->shadeBase_;
++	const unsigned int y = off / stride;
++	const unsigned int xb = off % stride;
++	if (pad < 0) {
++		pad = lineBufferPadding_;
++		length = lineBufferLength_;
++	}
++	if (xb % 5 || pad % 5)
++		return;
++
++	int x = static_cast<int>(xb / 5 * 4) - pad / 5 * 4;
++	const unsigned int groups = length / 5;
++
++	/* the row of the table for this line */
++	unsigned int fy = std::min(y, d->shadeH_ - 1) * 9 * 256 / (d->shadeH_ - 1);
++	unsigned int iy = std::min(fy >> 8, 8u);
++	fy -= iy << 8;
++	int row[13][3];
++	for (unsigned int i = 0; i < 13; i++)
++		for (unsigned int k = 0; k < 3; k++)
++			row[i][k] = (kN5Shade[iy * 13 + i][k] * (256 - fy) + kN5Shade[(iy + 1) * 13 + i][k] * fy) >> 8;
++
++	const bool redLine = (y & 1) == d->shadeRedY_;
++	/* colour of the pixels at even and odd x */
++	const unsigned int atRed = redLine ? 0 : 1, other = redLine ? 1 : 2;
++	const unsigned int k0 = d->shadeRedX_ == 0 ? atRed : other;
++	const unsigned int k1 = d->shadeRedX_ == 1 ? atRed : other;
++	const int black = d->shadeBlack_;
++	const int last = d->shadeW_ - 1;
++
++	for (unsigned int g = 0; g < groups; g++, x += 4, buf += 5) {
++		unsigned int fx = static_cast<unsigned int>(std::clamp(x + 2, 0, last)) * 12 * 256 / last;
++		unsigned int ix = std::min(fx >> 8, 11u);
++		fx -= ix << 8;
++		const int gain[2] = {
++			static_cast<int>((row[ix][k0] * (256 - fx) + row[ix + 1][k0] * fx) >> 8),
++			static_cast<int>((row[ix][k1] * (256 - fx) + row[ix + 1][k1] * fx) >> 8),
++		};
++		unsigned int low = 0;
++		for (unsigned int i = 0; i < 4; i++) {
++			int v = (buf[i] << 2) | ((buf[4] >> (2 * i)) & 3);
++			v = black + (((v - black) * gain[i & 1]) >> 10);
++			v = std::clamp(v, 0, 1023);
++			buf[i] = v >> 2;
++			low |= (v & 3) << (2 * i);
++		}
++		buf[4] = low;
++	}
++}
++
+ void DebayerCpuThread::setupInputMemcpy(const uint8_t *linePointers[])
+ {
+ 	const unsigned int patternHeight = debayer_->inputConfig_.patternSize.height;
+@@ -825,6 +913,7 @@ void DebayerCpuThread::setupInputMemcpy(const uint8_t *linePointers[])
+ 		memcpy(lineBuffers_[i].data(),
+ 		       linePointers[i + 1] - lineBufferPadding_,
+ 		       lineBufferLength_);
++		shade(lineBuffers_[i].data(), linePointers[i + 1]);
+ 		linePointers[i + 1] = lineBuffers_[i].data() + lineBufferPadding_;
+ 	}
+ 
+@@ -853,6 +942,7 @@ void DebayerCpuThread::memcpyNextLine(const uint8_t *linePointers[])
+ 	memcpy(lineBuffers_[lineBufferIndex_].data(),
+ 	       linePointers[patternHeight] - lineBufferPadding_,
+ 	       lineBufferLength_);
++	shade(lineBuffers_[lineBufferIndex_].data(), linePointers[patternHeight]);
+ 	linePointers[patternHeight] = lineBuffers_[lineBufferIndex_].data() + lineBufferPadding_;
+ 
+ 	lineBufferIndex_ = (lineBufferIndex_ + 1) % (patternHeight + 1);
+@@ -872,10 +962,10 @@ void DebayerCpuThread::process(uint32_t frame, const uint8_t *src, uint8_t *dst)
+ 	src += (window.y + yStart_) * debayer_->inputConfig_.stride +
+ 	       window.x * debayer_->inputConfig_.bpp / 8;
+ 	/* Adjust dst for yStart_ */
+-	if (!debayer_->raw_)
++	if (!debayer_->rawNow_)
+ 		dst += (debayer_->half_ ? yStart_ / 2 : yStart_) * debayer_->outputConfig_.stride;
+ 
+-	if (debayer_->raw_)
++	if (debayer_->rawNow_)
+ 		processRaw(frame, src, dst);
+ 	else if (debayer_->half_)
+ 		processHalf(frame, src, dst);
+@@ -989,10 +1079,13 @@ void DebayerCpuThread::processRaw(uint32_t frame, const uint8_t *src, uint8_t *d
+ 			return;
+ 		std::vector<uint8_t> copy(2 * length);
+ 		for (unsigned int y = yStart_; y < yEnd_; y += 2, src += 2 * inputStride) {
+-			if (y & (yEnd_ > 1400 ? 14 : yEnd_ > 800 ? 6 : 2)) /* ySkipMask_; one line pair in 8 at full size, in 4 for video: this memory is not cached */
++			const unsigned int rows = debayer_->window_.height; /* n5: by the height of the picture, not of this thread's part; one line pair in 32 of the whole sensor is 63000 samples */
++			if (y & (rows > 2000 ? 62 : rows > 1400 ? 14 : rows > 800 ? 6 : 2)) /* ySkipMask_; one line pair in 8 at full size, in 4 for video: this memory is not cached */
+ 				continue;
+ 			memcpy(copy.data(), src, length);
+ 			memcpy(copy.data() + length, src + inputStride, length);
++			shade(copy.data(), src, 0, length);
++			shade(copy.data() + length, src + inputStride, 0, length);
+ 			const uint8_t *lines[3] = { copy.data(), copy.data(), copy.data() + length };
+ 			debayer_->stats_->processLine0(frame, y, lines, threadIndex_);
+ 		}
+@@ -1069,6 +1162,26 @@ void DebayerCpu::updateGammaTable(const DebayerParams &params)
+ 	const float contrastExp = params.contrastExp;
+ 
+ 	const float divisor = gammaTable_.size() - 1.0;
++	/*
++	 * Nexus 5: the tone table that the stock camera loads into the image
++	 * circuit (64 points, recorded 25 Dec from the register writes of the
++	 * stock system, indoor light). Used while the contrast control is at
++	 * its default; otherwise the formula below.
++	 */
++	static const uint8_t stockTone[65] = {
++		0, 12, 25, 40, 55, 69, 81, 91, 101, 110, 119, 127, 134, 141, 148, 154,
++		160, 165, 170, 174, 179, 182, 186, 190, 193, 196, 199, 202, 205, 207, 210, 212,
++		214, 216, 218, 220, 222, 224, 226, 227, 229, 231, 232, 234, 235, 237, 238, 239,
++		241, 242, 243, 244, 245, 246, 247, 248, 249, 250, 250, 251, 252, 253, 253, 254, 255
++	};
++	if (std::abs(contrastExp - 1.0f) < 0.01f) {
++		for (auto [i, value] : utils::enumerate(gammaTable_)) {
++			float x = i / divisor * 64.0f;
++			int k = std::min(63, static_cast<int>(x));
++			value = stockTone[k] + (stockTone[k + 1] - stockTone[k]) * (x - k);
++		}
++		return;
++	}
+ 	for (auto [i, value] : utils::enumerate(gammaTable_)) {
+ 		float normalized = i / divisor;
+ 		/* Convert 0..2 to 0..infinity; avoid actual inifinity at tan(pi/2) */
+@@ -1182,6 +1295,17 @@ void DebayerCpu::process(uint32_t frame, FrameBuffer *input, FrameBuffer *output
+ 		return;
+ 	}
+ 
++	shadeBase_ = in.planes()[0].data();
++	shadeBlack_ = static_cast<int>(params.blackLevel[1] * 1023 + 0.5);
++
++	rawNow_ = raw_;
++	uint8_t *outData = out.planes()[0].data();
++	if (raw_ && n5Once.exchange(0)) {
++		rawNow_ = false;
++		n5Side.resize(static_cast<size_t>(outputConfig_.stride) * window_.height);
++		outData = n5Side.data();
++	}
++
+ 	stats_->startFrame(frame);
+ 
+ 	workPendingMutex_.lock();
+@@ -1191,7 +1315,7 @@ void DebayerCpu::process(uint32_t frame, FrameBuffer *input, FrameBuffer *output
+ 	for (auto &thread : threads_)
+ 		thread->invokeMethod(&DebayerCpuThread::process,
+ 				     ConnectionTypeQueued, frame,
+-				     in.planes()[0].data(), out.planes()[0].data());
++				     in.planes()[0].data(), outData);
+ 
+ 	{
+ 		MutexLocker locker(workPendingMutex_);
+@@ -1209,7 +1333,7 @@ void DebayerCpu::process(uint32_t frame, FrameBuffer *input, FrameBuffer *output
+ 			int32_t fd;
+ 			uint32_t offset, inStride, size, run;
+ 		} tail = {};
+-		tail.magic = 0x3552574e;
++		tail.magic = rawNow_ ? 0x3552574e : 0x3552574f;
+ 		tail.redX = (halfOrder_ == BayerFormat::BGGR || halfOrder_ == BayerFormat::GRBG) != swapRedBlueGains_; /* the order has red and blue exchanged then */
+ 		tail.redY = (halfOrder_ == BayerFormat::BGGR || halfOrder_ == BayerFormat::GBRG) != swapRedBlueGains_; /* the order has red and blue exchanged then */
+ 		tail.stride = window_.width * inputConfig_.bpp / 8;
+@@ -1222,7 +1346,11 @@ void DebayerCpu::process(uint32_t frame, FrameBuffer *input, FrameBuffer *output
+ 		for (unsigned int i = 0; i < 256; i++)
+ 			tail.lut[i] = gammaTable_[i * 4];
+ 		tail.fd = -1;
+-		if (n5GraphicsBuffers) {
++		if (!rawNow_) {
++			tail.in = n5Side.data();
++			tail.inStride = outputConfig_.stride;
++			tail.size = n5Side.size();
++		} else if (n5GraphicsBuffers) {
+ 			tail.offset = window_.y * inputConfig_.stride + window_.x * inputConfig_.bpp / 8;
+ 			tail.in = in.planes()[0].data() + tail.offset;
+ 			tail.fd = input->planes()[0].fd.get();
+@@ -1249,7 +1377,7 @@ void DebayerCpu::process(uint32_t frame, FrameBuffer *input, FrameBuffer *output
+ 	 */
+ 	stats_->finishFrame(frame, 0);
+ 	outputBufferReady.emit(output);
+-	if (raw_ && n5GraphicsBuffers) { /* the one before is free now: its output came back */
++	if (rawNow_ && n5GraphicsBuffers) { /* the one before is free now: its output came back */
+ 		std::swap(held_[output], input);
+ 		if (!input)
+ 			return;
+diff --git a/src/libcamera/software_isp/debayer_cpu.h b/src/libcamera/software_isp/debayer_cpu.h
+index 93a5605..5032fbc 100644
+--- a/src/libcamera/software_isp/debayer_cpu.h
++++ b/src/libcamera/software_isp/debayer_cpu.h
+@@ -163,16 +163,22 @@ private:
+ 	std::unique_ptr<SwStatsCpu> stats_;
+ 	bool half_ = false; /* window_ is twice the output size in each direction */
+ 	BayerFormat::Order halfOrder_ = BayerFormat::BGGR;
++	/* n5: lens shading on the copied lines of the full size path */
++	bool shadeOn_ = false;
++	unsigned int shadeRedX_ = 0, shadeRedY_ = 0, shadeW_ = 2, shadeH_ = 2;
++	int shadeBlack_ = 64;
++	const uint8_t *shadeBase_ = nullptr;
+ 	debayerFn debayerHalf_ = nullptr;
+ 	std::map<FrameBuffer *, std::unique_ptr<MappedFrameBuffer>> mapped_;
+ 	std::map<FrameBuffer *, FrameBuffer *> held_; /* n5: input that the user of an output reads */
+ 	uint32_t run_ = 0;
+ 	bool raw_ = false; /* n5: the GPU makes the colours, outside of libcamera */
++	bool rawNow_ = false; /* n5: this frame goes out as sensor data (false: developed here, on request) */
+ 	unsigned int xShift_; /* Offset of 0/1 applied to window_.x */
+ 
+ 	static constexpr unsigned int kMinThreads = 1;
+ 	static constexpr unsigned int kMaxThreads = 8;
+-	static constexpr unsigned int kDefaultThreads = 2;
++	static constexpr unsigned int kDefaultThreads = 4; /* n5: four cores; a full size photo is developed in half the time */
+ 
+ 	unsigned int workPending_ LIBCAMERA_TSA_GUARDED_BY(workPendingMutex_);
+ 	Mutex workPendingMutex_;
+diff --git a/src/libcamera/software_isp/n5shade_table.h b/src/libcamera/software_isp/n5shade_table.h
+new file mode 100755
+index 0000000..66e09a5
+--- /dev/null
++++ b/src/libcamera/software_isp/n5shade_table.h
+@@ -0,0 +1,20 @@
++/* SPDX-License-Identifier: LGPL-2.1-or-later */
++/*
++ * Nexus 5 (IMX179) lens shading: gains for red, green, blue (1024 = 1.0) at
++ * 13 x 10 points over the whole sensor. The table that the stock camera loads
++ * into the image circuit, recorded 25 Dec from its register writes.
++ */
++#pragma once
++
++static const unsigned short kN5Shade[130][3] = {
++	{ 2803, 2596, 2409 }, { 2519, 2313, 2135 }, { 2223, 2058, 1909 }, { 1994, 1873, 1732 }, { 1841, 1720, 1598 }, { 1740, 1642, 1539 }, { 1723, 1639, 1520 }, { 1779, 1673, 1543 }, { 1891, 1786, 1657 }, { 2103, 1960, 1806 }, { 2381, 2227, 2039 }, { 2774, 2567, 2372 }, { 3589, 3307, 3127 },
++	{ 2606, 2407, 2212 }, { 2278, 2103, 1954 }, { 1963, 1839, 1707 }, { 1735, 1639, 1542 }, { 1581, 1501, 1423 }, { 1490, 1430, 1356 }, { 1458, 1407, 1331 }, { 1518, 1452, 1364 }, { 1626, 1558, 1455 }, { 1846, 1742, 1628 }, { 2124, 1989, 1846 }, { 2472, 2302, 2133 }, { 3169, 2945, 2720 },
++	{ 2440, 2235, 2076 }, { 2074, 1918, 1807 }, { 1753, 1644, 1546 }, { 1523, 1456, 1382 }, { 1368, 1321, 1275 }, { 1283, 1242, 1202 }, { 1249, 1223, 1181 }, { 1292, 1259, 1205 }, { 1408, 1370, 1299 }, { 1599, 1540, 1439 }, { 1898, 1793, 1670 }, { 2265, 2110, 1958 }, { 2867, 2688, 2485 },
++	{ 2276, 2110, 1970 }, { 1934, 1806, 1691 }, { 1605, 1532, 1449 }, { 1390, 1336, 1285 }, { 1228, 1205, 1177 }, { 1143, 1123, 1110 }, { 1124, 1099, 1086 }, { 1158, 1140, 1114 }, { 1265, 1242, 1200 }, { 1461, 1410, 1329 }, { 1754, 1665, 1559 }, { 2111, 1990, 1846 }, { 2722, 2519, 2341 },
++	{ 2223, 2050, 1928 }, { 1844, 1739, 1637 }, { 1530, 1469, 1393 }, { 1308, 1272, 1238 }, { 1158, 1139, 1131 }, { 1072, 1064, 1061 }, { 1048, 1042, 1038 }, { 1092, 1085, 1078 }, { 1206, 1188, 1158 }, { 1383, 1351, 1278 }, { 1662, 1597, 1494 }, { 2050, 1937, 1798 }, { 2641, 2457, 2287 },
++	{ 2192, 2050, 1903 }, { 1837, 1728, 1632 }, { 1524, 1459, 1400 }, { 1293, 1270, 1234 }, { 1144, 1132, 1128 }, { 1066, 1060, 1064 }, { 1043, 1044, 1038 }, { 1084, 1087, 1075 }, { 1191, 1188, 1155 }, { 1374, 1352, 1277 }, { 1655, 1603, 1503 }, { 2042, 1952, 1804 }, { 2638, 2480, 2288 },
++	{ 2251, 2119, 1959 }, { 1894, 1802, 1699 }, { 1586, 1525, 1444 }, { 1349, 1328, 1279 }, { 1203, 1199, 1175 }, { 1127, 1123, 1115 }, { 1100, 1104, 1087 }, { 1149, 1146, 1116 }, { 1257, 1249, 1200 }, { 1452, 1418, 1344 }, { 1731, 1693, 1559 }, { 2126, 2026, 1854 }, { 2716, 2556, 2387 },
++	{ 2401, 2245, 2066 }, { 2044, 1934, 1810 }, { 1710, 1652, 1566 }, { 1482, 1452, 1382 }, { 1329, 1311, 1274 }, { 1248, 1241, 1210 }, { 1225, 1222, 1197 }, { 1261, 1261, 1220 }, { 1382, 1368, 1308 }, { 1585, 1550, 1446 }, { 1899, 1831, 1704 }, { 2258, 2154, 1998 }, { 2866, 2731, 2514 },
++	{ 2596, 2444, 2267 }, { 2264, 2152, 2006 }, { 1945, 1869, 1753 }, { 1709, 1649, 1573 }, { 1539, 1505, 1437 }, { 1452, 1429, 1372 }, { 1435, 1416, 1351 }, { 1475, 1460, 1391 }, { 1605, 1579, 1477 }, { 1838, 1773, 1648 }, { 2136, 2056, 1897 }, { 2477, 2367, 2199 }, { 3162, 3015, 2774 },
++	{ 2903, 2721, 2511 }, { 2531, 2416, 2235 }, { 2251, 2142, 2001 }, { 2020, 1933, 1810 }, { 1855, 1785, 1689 }, { 1763, 1708, 1622 }, { 1739, 1686, 1592 }, { 1791, 1746, 1636 }, { 1934, 1867, 1742 }, { 2145, 2068, 1903 }, { 2463, 2336, 2148 }, { 2846, 2698, 2471 }, { 3726, 3509, 3238 }
++};
+diff --git a/src/libcamera/v4l2_videodevice.cpp b/src/libcamera/v4l2_videodevice.cpp
+index 41dc5d0..f7ea431 100644
+--- a/src/libcamera/v4l2_videodevice.cpp
++++ b/src/libcamera/v4l2_videodevice.cpp
+@@ -1913,7 +1913,7 @@ FrameBuffer *V4L2VideoDevice::dequeueBuffer()
+ 				<< buf.sequence << ")";
+ 		firstFrame_ = buf.sequence;
+ 	}
+-	metadata.sequence -= firstFrame_.value();
++	/* hammerhead: not renumbered, the start of frame events have the same numbers */
+ 
+ 	std::span<const FrameBuffer::Plane> framebufferPlanes = buffer->planes();
+ 	unsigned int numV4l2Planes = multiPlanar ? buf.length : 1;
+-- 
+2.43.0
+

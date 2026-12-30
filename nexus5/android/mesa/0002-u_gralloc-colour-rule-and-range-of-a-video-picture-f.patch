@@ -1,0 +1,96 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: lmsql <370903475+lmsql@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 18:00:00 +0000
+Subject: [PATCH 2/6] u_gralloc: colour rule and range of a video picture from
+ the buffer
+
+They lie in the page behind the pixels. Without them every video was shown
+with the BT.601 rule.
+---
+ src/util/u_gralloc/u_gralloc_libdrm.c | 56 +++++++++++++++++++++++++++
+ 1 file changed, 56 insertions(+)
+
+diff --git a/src/util/u_gralloc/u_gralloc_libdrm.c b/src/util/u_gralloc/u_gralloc_libdrm.c
+index 6ad6081..692c08c 100644
+--- a/src/util/u_gralloc/u_gralloc_libdrm.c
++++ b/src/util/u_gralloc/u_gralloc_libdrm.c
+@@ -11,6 +11,7 @@
+ #include <dlfcn.h>
+ #include <errno.h>
+ #include <string.h>
++#include <sys/mman.h>
+ #include <hardware/gralloc.h>
+ 
+ #include "drm-uapi/drm_fourcc.h"
+@@ -89,6 +90,60 @@ get_buffer_info(struct u_gralloc *gralloc,
+    return 0;
+ }
+ 
++/* n5: the page behind the pixels holds what the mapper knows of the buffer
++ * (struct N5Meta in n5gfx.h); the Android dataspace lies at byte 44.
++ */
++#define N5_META_SIZE 4096
++#define N5_META_DATASPACE 44
++
++static int
++get_buffer_color_info(struct u_gralloc *gralloc,
++                      struct u_gralloc_buffer_handle *hnd,
++                      struct u_gralloc_buffer_color_info *out)
++{
++   struct gralloc_handle_t *handle = (struct gralloc_handle_t *)hnd->handle;
++   uint32_t dataspace = 0;
++   size_t size;
++   void *meta;
++
++   *out = (struct u_gralloc_buffer_color_info){
++      .yuv_color_space = __DRI_YUV_COLOR_SPACE_ITU_REC601,
++      .sample_range = __DRI_YUV_NARROW_RANGE,
++      .horizontal_siting = __DRI_YUV_CHROMA_SITING_0_5,
++      .vertical_siting = __DRI_YUV_CHROMA_SITING_0_5,
++   };
++
++   if (handle->base.numFds != GRALLOC_HANDLE_NUM_FDS ||
++       handle->base.numInts != GRALLOC_HANDLE_NUM_INTS ||
++       handle->magic != GRALLOC_HANDLE_MAGIC ||
++       handle->version != GRALLOC_HANDLE_VERSION ||
++       !is_hal_format_yuv(handle->format) || !handle->reserved ||
++       (handle->reserved & (N5_META_SIZE - 1)))
++      return 0;
++
++   /* from the start: msm's fault handler ignores the offset of a mapping */
++   size = handle->reserved + N5_META_SIZE;
++   meta = mmap(NULL, size, PROT_READ, MAP_SHARED, handle->prime_fd, 0);
++   if (meta == MAP_FAILED)
++      return 0;
++   memcpy(&dataspace, (char *)meta + handle->reserved + N5_META_DATASPACE, sizeof(dataspace));
++   munmap(meta, size);
++
++   switch (dataspace >> 16 & 63) { /* standard */
++   case 1:
++      out->yuv_color_space = __DRI_YUV_COLOR_SPACE_ITU_REC709;
++      break;
++   case 6:
++   case 7:
++      out->yuv_color_space = __DRI_YUV_COLOR_SPACE_ITU_REC2020;
++      break;
++   }
++   if ((dataspace >> 27 & 7) == 1)
++      out->sample_range = __DRI_YUV_FULL_RANGE;
++
++   return 0;
++}
++
+ static int
+ destroy(struct u_gralloc *gralloc)
+ {
+@@ -110,6 +165,7 @@ u_gralloc_libdrm_create()
+    struct libdrm_gralloc *gr = CALLOC_STRUCT(libdrm_gralloc);
+ 
+    gr->base.ops.get_buffer_basic_info = get_buffer_info;
++   gr->base.ops.get_buffer_color_info = get_buffer_color_info;
+    gr->base.ops.destroy = destroy;
+ 
+    return &gr->base;
+-- 
+2.43.0
+

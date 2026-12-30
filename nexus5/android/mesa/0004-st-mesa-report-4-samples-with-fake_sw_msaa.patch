@@ -1,0 +1,80 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: lmsql <370903475+lmsql@users.noreply.github.com>
+Date: Tue, 29 Dec 2026 13:30:00 +0000
+Subject: [PATCH 4/6] st/mesa: report 4 samples with fake_sw_msaa
+
+OpenGL ES 3.0 asks for them, and Chrome does not start without ES 3.0. The
+picture is still drawn with one sample.
+---
+ src/mesa/main/renderbuffer.c           | 6 +++++-
+ src/mesa/state_tracker/st_cb_texture.c | 5 ++++-
+ src/mesa/state_tracker/st_extensions.c | 4 ++++
+ src/mesa/state_tracker/st_format.c     | 4 +++-
+ 4 files changed, 16 insertions(+), 3 deletions(-)
+
+diff --git a/src/mesa/main/renderbuffer.c b/src/mesa/main/renderbuffer.c
+index 01c1325..d021b66 100644
+--- a/src/mesa/main/renderbuffer.c
++++ b/src/mesa/main/renderbuffer.c
+@@ -170,7 +170,11 @@ _mesa_renderbuffer_alloc_storage(struct gl_context * ctx,
+    if (rb->NumSamples > 0) {
+       unsigned start, start_storage;
+ 
+-      if (ctx->Const.MaxSamples > 1 &&  rb->NumSamples == 1) {
++      if (ctx->Const.FakeSWMSAA) {
++         /* the advertised sample counts are only nominal */
++         start = 1;
++         start_storage = 1;
++      } else if (ctx->Const.MaxSamples > 1 &&  rb->NumSamples == 1) {
+          /* don't try num_samples = 1 with drivers that support real msaa */
+          start = 2;
+          start_storage = 2;
+diff --git a/src/mesa/state_tracker/st_cb_texture.c b/src/mesa/state_tracker/st_cb_texture.c
+index 4de6c11..32f2ec2 100644
+--- a/src/mesa/state_tracker/st_cb_texture.c
++++ b/src/mesa/state_tracker/st_cb_texture.c
+@@ -3526,7 +3526,10 @@ st_texture_storage(struct gl_context *ctx,
+       enum pipe_texture_target ptarget = gl_target_to_pipe(texObj->Target);
+       bool found = false;
+ 
+-      if (ctx->Const.MaxSamples > 1 && num_samples == 1) {
++      if (ctx->Const.FakeSWMSAA) {
++         /* the advertised sample counts are only nominal */
++         num_samples = 1;
++      } else if (ctx->Const.MaxSamples > 1 && num_samples == 1) {
+          /* don't try num_samples = 1 with drivers that support real msaa */
+          num_samples = 2;
+       }
+diff --git a/src/mesa/state_tracker/st_extensions.c b/src/mesa/state_tracker/st_extensions.c
+index c82ee74..78c86b0 100644
+--- a/src/mesa/state_tracker/st_extensions.c
++++ b/src/mesa/state_tracker/st_extensions.c
+@@ -1545,6 +1545,10 @@ void st_init_extensions(struct pipe_screen *screen,
+             screen->caps.fake_sw_msaa) {
+       /* fake MSAA support */
+       consts->FakeSWMSAA = GL_TRUE;
++      /* ES 3.0 requires MAX_SAMPLES >= 4 and ANGLE falls back to ES 2.0
++       * without it.  The storage stays single-sampled.
++       */
++      consts->MaxSamples = 4;
+       extensions->EXT_framebuffer_multisample = GL_TRUE;
+       extensions->EXT_framebuffer_multisample_blit_scaled = GL_TRUE;
+       extensions->ARB_texture_multisample = GL_TRUE;
+diff --git a/src/mesa/state_tracker/st_format.c b/src/mesa/state_tracker/st_format.c
+index 52e1dab..8dfb80a 100644
+--- a/src/mesa/state_tracker/st_format.c
++++ b/src/mesa/state_tracker/st_format.c
+@@ -1555,7 +1555,9 @@ st_QuerySamplesForFormat(struct gl_context *ctx, GLenum target,
+    }
+ 
+    if (!num_sample_counts && !optional_msaa) {
+-      samples[num_sample_counts++] = 1;
++      samples[num_sample_counts++] =
++         ctx->Const.FakeSWMSAA && !_mesa_is_enum_format_integer(internalFormat) ?
++         ctx->Const.MaxSamples : 1;
+    }
+ 
+    return num_sample_counts;
+-- 
+2.43.0
+

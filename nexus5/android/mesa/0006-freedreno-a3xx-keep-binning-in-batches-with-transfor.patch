@@ -1,0 +1,162 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: lmsql <370903475+lmsql@users.noreply.github.com>
+Date: Wed, 30 Dec 2026 02:41:02 +0000
+Subject: [PATCH 6/6] freedreno/a3xx: keep binning in batches with transform
+ feedback
+
+Turning the binning pass off for a whole batch with transform feedback is more
+than is needed. Keep only the draws that write transform feedback out of the
+visibility stream, and turn binning off only when a later draw of the same
+batch reads what was written.
+---
+ src/gallium/drivers/freedreno/a3xx/fd3_draw.c | 81 ++++++++++++++++++-
+ src/gallium/drivers/freedreno/a3xx/fd3_gmem.c |  8 +-
+ .../drivers/freedreno/freedreno_batch.h       |  5 +-
+ 3 files changed, 84 insertions(+), 10 deletions(-)
+
+diff --git a/src/gallium/drivers/freedreno/a3xx/fd3_draw.c b/src/gallium/drivers/freedreno/a3xx/fd3_draw.c
+index d561151..5d2f3d0 100644
+--- a/src/gallium/drivers/freedreno/a3xx/fd3_draw.c
++++ b/src/gallium/drivers/freedreno/a3xx/fd3_draw.c
+@@ -33,6 +33,68 @@ add_sat(uint32_t a, int32_t b)
+    return (uint32_t)ret;
+ }
+ 
++static bool
++draw_has_streamout(struct fd_context *ctx) assert_dt
++{
++   return (ctx->streamout.num_targets > 0) &&
++          (ir3_get_shader(ctx->prog.vs)->stream_output.num_outputs > 0);
++}
++
++/* Remember which buffers transform feedback writes in this batch, and note
++ * when a later draw of the same batch reads one of them.
++ */
++static void
++track_streamout(struct fd_context *ctx, const struct pipe_draw_info *info,
++                bool streamout) assert_dt
++{
++   struct fd_batch *batch = ctx->batch;
++
++   for (unsigned i = 0; i < batch->num_so_rsc && !batch->so_consumed; i++) {
++      const struct pipe_resource *rsc = batch->so_rsc[i];
++
++      if (info->index_size && info->index.resource == rsc)
++         batch->so_consumed = true;
++
++      u_foreach_bit (b, ctx->vtx.vertexbuf.enabled_mask) {
++         if (ctx->vtx.vertexbuf.vb[b].buffer.resource == rsc)
++            batch->so_consumed = true;
++      }
++
++      u_foreach_bit (b, ctx->constbuf[MESA_SHADER_VERTEX].enabled_mask) {
++         if (ctx->constbuf[MESA_SHADER_VERTEX].cb[b].buffer == rsc)
++            batch->so_consumed = true;
++      }
++
++      for (unsigned t = 0; t < ctx->tex[MESA_SHADER_VERTEX].num_textures; t++) {
++         struct pipe_sampler_view *view = ctx->tex[MESA_SHADER_VERTEX].textures[t];
++         if (view && view->texture == rsc)
++            batch->so_consumed = true;
++      }
++   }
++
++   if (!streamout)
++      return;
++
++   for (unsigned i = 0; i < ctx->streamout.num_targets; i++) {
++      if (!ctx->streamout.targets[i])
++         continue;
++
++      const struct pipe_resource *rsc = ctx->streamout.targets[i]->buffer;
++      unsigned n;
++
++      for (n = 0; n < batch->num_so_rsc && batch->so_rsc[n] != rsc; n++)
++         ;
++
++      if (n < batch->num_so_rsc)
++         continue;
++
++      if (n < ARRAY_SIZE(batch->so_rsc))
++         batch->so_rsc[batch->num_so_rsc++] = rsc;
++      else
++         batch->so_consumed = true; /* too many to track, be safe */
++   }
++}
++
+ static void
+ draw_impl(struct fd_context *ctx, struct fd_ringbuffer *ring,
+           struct fd3_emit *emit, unsigned index_offset) assert_dt
+@@ -72,9 +134,21 @@ draw_impl(struct fd_context *ctx, struct fd_ringbuffer *ring,
+        fd3_emit_get_vp(emit)->writes_psize && (info->mode == MESA_PRIM_POINTS))
+       primtype = DI_PT_POINTLIST_PSIZE;
+ 
++   /* Transform feedback is written by the vertex shader of the rendering pass
++    * (the binning variant has no stream-out instructions).  With the
++    * visibility stream, vertices of primitives which are in no bin are never
++    * shaded, so their outputs would be missing from the buffer.  So keep such
++    * a draw out of the visibility stream altogether.
++    */
++   bool streamout = draw_has_streamout(ctx);
++
++   if (streamout && emit->binning_pass)
++      return;
++
+    fd_draw_emit(ctx->batch, ring, primtype,
+-                emit->binning_pass ? IGNORE_VISIBILITY : USE_VISIBILITY, info,
+-                emit->draw, index_offset);
++                (emit->binning_pass || streamout) ? IGNORE_VISIBILITY
++                                                  : USE_VISIBILITY,
++                info, emit->draw, index_offset);
+ }
+ 
+ static bool
+@@ -125,8 +199,7 @@ fd3_draw_vbo(struct fd_context *ctx, const struct pipe_draw_info *info,
+ 
+    ir3_update_max_tf_vtx(ctx, vp);
+ 
+-   if ((ctx->streamout.num_targets > 0) && (vp->stream_output.num_outputs > 0))
+-      ctx->batch->streamout = true;
++   track_streamout(ctx, info, draw_has_streamout(ctx));
+ 
+    /* do regular pass first: */
+ 
+diff --git a/src/gallium/drivers/freedreno/a3xx/fd3_gmem.c b/src/gallium/drivers/freedreno/a3xx/fd3_gmem.c
+index d1c31d4..c8f13f9 100644
+--- a/src/gallium/drivers/freedreno/a3xx/fd3_gmem.c
++++ b/src/gallium/drivers/freedreno/a3xx/fd3_gmem.c
+@@ -148,12 +148,10 @@ use_hw_binning(struct fd_batch *batch)
+    if ((gmem->maxpw > 15) || (gmem->maxph > 15))
+       return false;
+ 
+-   /* Transform feedback is written by the vertex shader of the rendering
+-    * pass (the binning variant has no stream-out instructions).  With the
+-    * visibility stream, vertices of primitives which are in no bin are never
+-    * shaded, so their outputs would be missing from the buffer.
++   /* The binning pass runs before transform feedback has written anything, so
++    * it would sort the primitives of such a draw by old positions.
+     */
+-   if (batch->streamout)
++   if (batch->so_consumed)
+       return false;
+ 
+    return fd_binning_enabled && ((gmem->nbins_x * gmem->nbins_y) > 2);
+diff --git a/src/gallium/drivers/freedreno/freedreno_batch.h b/src/gallium/drivers/freedreno/freedreno_batch.h
+index 0e7e900..c982eb4 100644
+--- a/src/gallium/drivers/freedreno/freedreno_batch.h
++++ b/src/gallium/drivers/freedreno/freedreno_batch.h
+@@ -114,7 +114,10 @@ struct fd_batch {
+    bool needs_flush : 1;
+    bool flushed : 1;
+    bool tessellation : 1; /* tessellation used in batch */
+-   bool streamout : 1;    /* a3xx: transform feedback used in batch */
++   bool so_consumed : 1;  /* a3xx: a draw reads what an earlier draw of the
++                           * same batch wrote by transform feedback */
++   unsigned num_so_rsc : 4;
++   const struct pipe_resource *so_rsc[8]; /* only compared, never dereferenced */
+ 
+    /* Keep track if WAIT_FOR_IDLE is needed for registers we need
+     * to update via RMW:
+-- 
+2.43.0
+

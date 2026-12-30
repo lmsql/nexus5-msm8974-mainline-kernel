@@ -1,0 +1,51 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Emma Anholt <anholt@igalia.com>
+Date: Thu, 17 Dec 2026 07:25:17 -0800
+Subject: [PATCH] ir3: Correct CLZ.B usage on a3xx.
+
+It turns out it has nir_op_uclz behavior on a3xx.  Checking blob dumps of
+a4xx, it has the newer ufind_msb_rev behavior.
+
+Part-of: <https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests/47595>
+(cherry picked from commit 812aefce01e03783ab08e34c9f9f4a6e1d5d894a)
+---
+ src/freedreno/ir3/ir3_compiler.c     | 6 +++++-
+ src/freedreno/ir3/ir3_compiler_nir.c | 5 +++++
+ 2 files changed, 10 insertions(+), 1 deletion(-)
+
+diff --git a/src/freedreno/ir3/ir3_compiler.c b/src/freedreno/ir3/ir3_compiler.c
+index ce572f5..571a3ef 100644
+--- a/src/freedreno/ir3/ir3_compiler.c
++++ b/src/freedreno/ir3/ir3_compiler.c
+@@ -386,10 +386,14 @@ ir3_compiler_create(struct fd_device *dev, const struct fd_dev_id *dev_id,
+    /* MGEN.B doesn't seem to produce useful results on FD307 */
+    compiler->nir_options.has_bfm = compiler->gen >= 4;
+ 
+-   /* cbits.b and bfrev.b do not write their result on a306. */
++   /* cbits.b, bfrev.b and clz.s do not write their result on a306, and
++    * clz.b returns 32 (not -1) for an input of 0, which is uclz.
++    */
+    if (compiler->gen == 3) {
+       compiler->nir_options.lower_bit_count = true;
+       compiler->nir_options.lower_bitfield_reverse = true;
++      compiler->nir_options.has_find_msb_rev = false;
++      compiler->nir_options.has_uclz = true;
+    }
+ 
+    if (compiler->gen >= 6) {
+diff --git a/src/freedreno/ir3/ir3_compiler_nir.c b/src/freedreno/ir3/ir3_compiler_nir.c
+index af8db30..bb495ec 100644
+--- a/src/freedreno/ir3/ir3_compiler_nir.c
++++ b/src/freedreno/ir3/ir3_compiler_nir.c
+@@ -1053,6 +1053,11 @@ emit_alu(struct ir3_context *ctx, nir_alu_instr *alu)
+       break;
+    }
+    case nir_op_ufind_msb_rev:
++   case nir_op_uclz:
++      /* NIR will have lowered to one or the other of these opcodes based on the
++       * GPU generation's behavior for CLZ_B(0).
++       */
++      assert((ctx->compiler->gen == 3) == (alu->op == nir_op_uclz));
+       dst = ir3_CLZ_B_rpt(b, dst_sz, src[0], 0);
+       break;
+    case nir_op_ifind_msb_rev:

@@ -1,0 +1,69 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: lmsql <370903475+lmsql@users.noreply.github.com>
+Date: Sun, 27 Dec 2026 00:06:16 +0000
+Subject: [PATCH 4/6] hammerhead: libipa: awb: start from the gains of the last
+ session
+
+---
+ src/ipa/libipa/awb.cpp | 13 +++++++++++++
+ src/ipa/libipa/awb.h   |  6 ++++++
+ 2 files changed, 19 insertions(+)
+
+diff --git a/src/ipa/libipa/awb.cpp b/src/ipa/libipa/awb.cpp
+index c4153bc..97a61eb 100644
+--- a/src/ipa/libipa/awb.cpp
++++ b/src/ipa/libipa/awb.cpp
+@@ -255,6 +255,13 @@ int AwbAlgorithmBase::configure(awb::ActiveState &state)
+ 	state.manual.colourTemperature = kDefaultColourTemperature;
+ 	state.automatic.colourTemperature = kDefaultColourTemperature;
+ 
++	/* hammerhead: start where the last session ended, unless that is long ago */
++	if (lastTemperature_ &&
++	    std::chrono::steady_clock::now() - lastTime_ < std::chrono::minutes(5)) {
++		state.automatic.gains = lastGains_;
++		state.automatic.colourTemperature = lastTemperature_;
++	}
++
+ 	return 0;
+ }
+ 
+@@ -394,6 +401,12 @@ void AwbAlgorithmBase::process(awb::ActiveState &state,
+ 	state.automatic.gains = awbResult.gains * speed +
+ 				state.automatic.gains * (1 - speed);
+ 
++	if (frameContext.autoEnabled) {
++		lastGains_ = state.automatic.gains;
++		lastTemperature_ = state.automatic.colourTemperature;
++		lastTime_ = std::chrono::steady_clock::now();
++	}
++
+ 	/* Populate metadata. */
+ 	metadata.set(controls::AwbEnable, frameContext.autoEnabled);
+ 	metadata.set(controls::ColourGains, { static_cast<float>(frameContext.gains.r()),
+diff --git a/src/ipa/libipa/awb.h b/src/ipa/libipa/awb.h
+index 9952556..fb0e69a 100644
+--- a/src/ipa/libipa/awb.h
++++ b/src/ipa/libipa/awb.h
+@@ -7,6 +7,7 @@
+ 
+ #pragma once
+ 
++#include <chrono>
+ #include <array>
+ #include <map>
+ #include <optional>
+@@ -107,6 +108,11 @@ private:
+ 	const ModeConfig *currentMode_ = nullptr;
+ 	std::unique_ptr<AwbImplementation> impl_;
+ 	bool bayes_ = false;
++
++	/* hammerhead: what the automatic had last, for the next start */
++	RGB<double> lastGains_{ 1.0 };
++	unsigned int lastTemperature_ = 0;
++	std::chrono::steady_clock::time_point lastTime_;
+ };
+ 
+ template<typename Q>
+-- 
+2.43.0
+

@@ -1,0 +1,74 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Fabricio Akio <fabricioakio@gmail.com>
+Date: Wed, 11 Nov 2026 15:34:55 -0300
+Subject: [PATCH] freedreno: Leave blits out of the primitives generated count
+
+Before a6xx, PIPE_QUERY_PRIMITIVES_GENERATED is counted on the CPU in
+update_draw_stats(), which also counted the draws u_blitter makes with
+the active queries disabled, e.g. for glGenerateMipmap(). Count only
+while active queries are enabled, as the a6xx hardware query does.
+
+Assisted-by: LLM
+Signed-off-by: Fabricio Akio <fabricioakio@gmail.com>
+Part-of: <https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests/46206>
+(cherry picked from commit 9296e2541292063876395e304d16e4cdfbceb4ca)
+---
+ src/freedreno/ci/freedreno-a306-fails.txt      | 1 -
+ src/freedreno/ci/freedreno-a420-fails.txt      | 1 -
+ src/freedreno/ci/freedreno-a530-fails.txt      | 1 -
+ src/gallium/drivers/freedreno/freedreno_draw.c | 6 +++++-
+ 4 files changed, 5 insertions(+), 4 deletions(-)
+
+diff --git a/src/freedreno/ci/freedreno-a306-fails.txt b/src/freedreno/ci/freedreno-a306-fails.txt
+index 39aab5b..63308a0 100644
+--- a/src/freedreno/ci/freedreno-a306-fails.txt
++++ b/src/freedreno/ci/freedreno-a306-fails.txt
+@@ -270,7 +270,6 @@ spec@ext_transform_feedback@change-size base-shrink,Fail
+ spec@ext_transform_feedback@change-size offset-shrink,Fail
+ spec@ext_transform_feedback@change-size range-grow,Fail
+ spec@ext_transform_feedback@change-size range-shrink,Fail
+-spec@ext_transform_feedback@generatemipmap prims_generated,Fail
+ spec@ext_transform_feedback@immediate-reuse-index-buffer,Fail
+ spec@ext_transform_feedback@interleaved-attribs,Fail
+ spec@ext_transform_feedback@intervening-read output,Fail
+diff --git a/src/freedreno/ci/freedreno-a420-fails.txt b/src/freedreno/ci/freedreno-a420-fails.txt
+index 6d0afa7..49d75b6 100644
+--- a/src/freedreno/ci/freedreno-a420-fails.txt
++++ b/src/freedreno/ci/freedreno-a420-fails.txt
+@@ -210,7 +210,6 @@ spec@ext_transform_feedback@change-size base-shrink,Fail
+ spec@ext_transform_feedback@change-size offset-shrink,Fail
+ spec@ext_transform_feedback@change-size range-grow,Fail
+ spec@ext_transform_feedback@change-size range-shrink,Fail
+-spec@ext_transform_feedback@generatemipmap prims_generated,Fail
+ spec@ext_transform_feedback@interleaved-attribs,Fail
+ spec@ext_transform_feedback@intervening-read output,Fail
+ spec@ext_transform_feedback@max-varyings,Fail
+diff --git a/src/freedreno/ci/freedreno-a530-fails.txt b/src/freedreno/ci/freedreno-a530-fails.txt
+index af58a51..afc4b08 100644
+--- a/src/freedreno/ci/freedreno-a530-fails.txt
++++ b/src/freedreno/ci/freedreno-a530-fails.txt
+@@ -69,7 +69,6 @@ spec@ext_image_dma_buf_import@ext_image_dma_buf_import-sample_vyuy,Fail
+ spec@ext_image_dma_buf_import@ext_image_dma_buf_import-sample_yvyu,Fail
+ spec@ext_transform_feedback2@draw-auto,Fail
+ 
+-spec@ext_transform_feedback@generatemipmap prims_generated,Fail
+ spec@ext_transform_feedback@immediate-reuse-uniform-buffer,Fail
+ 
+ spec@glsl-1.30@execution@texelfetch fs sampler3d 1x129x9-98x129x9,Fail
+diff --git a/src/gallium/drivers/freedreno/freedreno_draw.c b/src/gallium/drivers/freedreno/freedreno_draw.c
+index f58b872..ac7d2d4 100644
+--- a/src/gallium/drivers/freedreno/freedreno_draw.c
++++ b/src/gallium/drivers/freedreno/freedreno_draw.c
+@@ -280,7 +280,11 @@ update_draw_stats(struct fd_context *ctx, const struct pipe_draw_info *info,
+          }
+       }
+ 
+-      ctx->stats.prims_generated += prims;
++      /* Exclude internal draws while queries are paused, matching the
++       * hardware-backed primitives-generated queries on a6xx+.
++       */
++      if (ctx->active_queries)
++         ctx->stats.prims_generated += prims;
+ 
+       if (ctx->streamout.num_targets > 0) {
+          /* Clip the prims we're writing to the size of the SO buffers. */

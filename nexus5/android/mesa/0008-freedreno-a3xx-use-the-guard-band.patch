@@ -1,0 +1,107 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: lmsql <370903475+lmsql@users.noreply.github.com>
+Date: Wed, 30 Dec 2026 13:16:26 +0000
+Subject: [PATCH] freedreno/a3xx: use the guard band
+
+Triangles that only cross the edge of the viewport are not cut. 4096 is the
+limit, with 8192 the Adreno 330 gives wrong colours; if the viewport does not
+fit, it has to cut at its edge. Egypt of GFXBench gains 2 to 4 %.
+
+Without the cut, shapes reach past a viewport that is smaller than the
+picture, so always cut there with the scissor, as is already done when the
+depth clip is off.
+---
+ src/freedreno/common/freedreno_guardband.h    |  8 +++---
+ src/gallium/drivers/freedreno/a3xx/fd3_emit.c | 27 ++++++++++++-------
+ .../drivers/freedreno/freedreno_state.c       |  4 +--
+ 3 files changed, 25 insertions(+), 14 deletions(-)
+
+diff --git a/src/freedreno/common/freedreno_guardband.h b/src/freedreno/common/freedreno_guardband.h
+index 6e475ca..cc3fe31 100644
+--- a/src/freedreno/common/freedreno_guardband.h
++++ b/src/freedreno/common/freedreno_guardband.h
+@@ -23,8 +23,9 @@ fd_calc_guardband(float offset, float scale, bool is_a3xx)
+     * the numbers here should correspond to
+     * VkPhysicalDeviceLimits::viewportBoundsRange in Vulkan.
+     */
+-   const float gb_min = is_a3xx ? -8192. : -32768.;
+-   const float gb_max = is_a3xx ? 8191. : 32767.;
++   /* a3xx: 8192 gives wrong colours */
++   const float gb_min = is_a3xx ? -4096. : -32768.;
++   const float gb_max = is_a3xx ? 4095. : 32767.;
+ 
+    /* Clipping happens in normalized device coordinates, so we have to
+     * transform gb_min and gb_max to ndc using the inverse of the viewport
+@@ -42,8 +43,9 @@ fd_calc_guardband(float offset, float scale, bool is_a3xx)
+    const float gb_adj = fminf(-gb_min_ndc, gb_max_ndc);
+ 
+    /* The viewport should always be contained in the guardband. */
++   /* the viewport does not fit: the a3xx has to cut at its edge */
+    if (gb_adj < 1.0)
+-      return MAX_GB;
++      return is_a3xx ? 0 : MAX_GB;
+ 
+    /* frexp returns an unspecified value if given an infinite value, which
+     * can happen if scale == 0.
+diff --git a/src/gallium/drivers/freedreno/a3xx/fd3_emit.c b/src/gallium/drivers/freedreno/a3xx/fd3_emit.c
+index 27b2716..a32766f 100644
+--- a/src/gallium/drivers/freedreno/a3xx/fd3_emit.c
++++ b/src/gallium/drivers/freedreno/a3xx/fd3_emit.c
+@@ -668,17 +668,21 @@ fd3_emit_state(struct fd_context *ctx, struct fd_ringbuffer *ring,
+       int maxx = scissor->maxx;
+       int maxy = scissor->maxy;
+ 
+-      /* Unfortunately there is no separate depth clip disable, only an all
+-       * or nothing deal. So when we disable clipping, we must handle the
+-       * viewport clip via scissors.
++      /* The guard band lets triangles reach past the edge of the viewport, and
++       * there is no separate depth clip disable, only an all or nothing deal.
++       * So the viewport clip is always done via scissors.
+        */
+-      if (!ctx->rasterizer->depth_clip_near) {
+-         struct pipe_viewport_state *vp = &ctx->viewport[0];
++      struct pipe_viewport_state *vp = &ctx->viewport[0];
+ 
+-         minx = MAX2(minx, (int)floorf(vp->translate[0] - fabsf(vp->scale[0])));
+-         miny = MAX2(miny, (int)floorf(vp->translate[1] - fabsf(vp->scale[1])));
+-         maxx = MIN2(maxx + 1, (int)ceilf(vp->translate[0] + fabsf(vp->scale[0]))) - 1;
+-         maxy = MIN2(maxy + 1, (int)ceilf(vp->translate[1] + fabsf(vp->scale[1]))) - 1;
++      minx = MAX2(minx, (int)floorf(vp->translate[0] - fabsf(vp->scale[0])));
++      miny = MAX2(miny, (int)floorf(vp->translate[1] - fabsf(vp->scale[1])));
++      maxx = MIN2(maxx + 1, (int)ceilf(vp->translate[0] + fabsf(vp->scale[0]))) - 1;
++      maxy = MIN2(maxy + 1, (int)ceilf(vp->translate[1] + fabsf(vp->scale[1]))) - 1;
++
++      /* Nothing left, same values as fd_set_scissor_states() for empty: */
++      if (minx > maxx || miny > maxy) {
++         minx = miny = 1;
++         maxx = maxy = 0;
+       }
+ 
+       OUT_PKT0(ring, REG_A3XX_GRAS_SC_WINDOW_SCISSOR_TL, 2);
+@@ -707,6 +711,11 @@ fd3_emit_state(struct fd_context *ctx, struct fd_ringbuffer *ring,
+       OUT_RING(ring, A3XX_GRAS_CL_VPORT_YSCALE(vp->scale[1]));
+       OUT_RING(ring, A3XX_GRAS_CL_VPORT_ZOFFSET(vp->translate[2]));
+       OUT_RING(ring, A3XX_GRAS_CL_VPORT_ZSCALE(vp->scale[2]));
++
++      /* triangles that only cross the edge of the viewport are not cut */
++      OUT_PKT0(ring, REG_A3XX_GRAS_CL_GB_CLIP_ADJ, 1);
++      OUT_RING(ring, A3XX_GRAS_CL_GB_CLIP_ADJ_HORZ(ctx->guardband.x) |
++                        A3XX_GRAS_CL_GB_CLIP_ADJ_VERT(ctx->guardband.y));
+    }
+ 
+    if (dirty &
+diff --git a/src/gallium/drivers/freedreno/freedreno_state.c b/src/gallium/drivers/freedreno/freedreno_state.c
+index 4448f04..f34f7e8 100644
+--- a/src/gallium/drivers/freedreno/freedreno_state.c
++++ b/src/gallium/drivers/freedreno/freedreno_state.c
+@@ -429,8 +429,8 @@ fd_set_viewport_states(struct pipe_context *pctx, unsigned start_slot,
+ 
+    fd_context_dirty(ctx, FD_DIRTY_VIEWPORT);
+ 
+-   /* Guardband is only used on a6xx so far: */
+-   if (!is_a6xx(ctx->screen))
++   /* Guardband is only used on a6xx and a3xx so far: */
++   if (!is_a6xx(ctx->screen) && !is_a3xx(ctx->screen))
+       return;
+ 
+    ctx->guardband.x = ~0;

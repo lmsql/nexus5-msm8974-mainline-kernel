@@ -1,0 +1,616 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: lmsql <370903475+lmsql@users.noreply.github.com>
+Date: Tue, 22 Dec 2026 02:54:12 +0000
+Subject: [PATCH 1/6] softisp/simple: changes for the Nexus 5
+
+---
+ include/libcamera/ipa/softisp.mojom           |   1 +
+ src/ipa/libipa/camera_sensor_helper.cpp       |  13 ++
+ src/ipa/softisp/softisp.cpp                   |   1 +
+ src/libcamera/base/thread.cpp                 |   2 +-
+ src/libcamera/ipa_manager.cpp                 |   6 +-
+ src/libcamera/pipeline/simple/simple.cpp      |  70 ++++++-
+ src/libcamera/sensor/camera_sensor_legacy.cpp |  18 ++
+ src/libcamera/software_isp/debayer_cpu.cpp    | 175 +++++++++++++++++-
+ src/libcamera/software_isp/debayer_cpu.h      |  13 ++
+ src/libcamera/software_isp/software_isp.cpp   |  16 +-
+ 10 files changed, 296 insertions(+), 19 deletions(-)
+
+diff --git a/include/libcamera/ipa/softisp.mojom b/include/libcamera/ipa/softisp.mojom
+index e42742e..cae7155 100644
+--- a/include/libcamera/ipa/softisp.mojom
++++ b/include/libcamera/ipa/softisp.mojom
+@@ -9,6 +9,7 @@ module ipa.softisp;
+ import "include/libcamera/ipa/core.mojom";
+ 
+ struct IPAConfigInfo {
++	libcamera.IPACameraSensorInfo sensorInfo;
+ 	libcamera.ControlInfoMap sensorControls;
+ };
+ 
+diff --git a/src/ipa/libipa/camera_sensor_helper.cpp b/src/ipa/libipa/camera_sensor_helper.cpp
+index c5c8a44..e4a36e1 100644
+--- a/src/ipa/libipa/camera_sensor_helper.cpp
++++ b/src/ipa/libipa/camera_sensor_helper.cpp
+@@ -556,6 +556,19 @@ public:
+ };
+ REGISTER_CAMERA_SENSOR_HELPER(CameraSensorHelperHm1246, "hm1246")
+ 
++/* n5: gain code and black level assumed to be those of the other 8 bit Sony sensors, not measured yet */
++class CameraSensorHelperImx179 : public CameraSensorHelper
++{
++public:
++	CameraSensorHelperImx179()
++	{
++		blackLevel_ = 4096;
++		gain_ = AnalogueGainLinear{ 0, 256, -1, 256 };
++		exposureMargin_ = 4;
++	}
++};
++REGISTER_CAMERA_SENSOR_HELPER(CameraSensorHelperImx179, "imx179")
++
+ class CameraSensorHelperImx214 : public CameraSensorHelper
+ {
+ public:
+diff --git a/src/ipa/softisp/softisp.cpp b/src/ipa/softisp/softisp.cpp
+index e35f077..5639619 100644
+--- a/src/ipa/softisp/softisp.cpp
++++ b/src/ipa/softisp/softisp.cpp
+@@ -191,6 +191,7 @@ int IPASoftIsp::init(const IPASettings &settings,
+ 
+ int IPASoftIsp::configure(const IPAConfigInfo &configInfo, ControlInfoMap *ipaControls)
+ {
++	context_.sensorInfo = configInfo.sensorInfo; /* n5: the mode may have changed since init() */
+ 	context_.sensorControls = configInfo.sensorControls;
+ 
+ 	/* Clear the IPA context before the streaming session. */
+diff --git a/src/libcamera/base/thread.cpp b/src/libcamera/base/thread.cpp
+index b204355..0afe502 100644
+--- a/src/libcamera/base/thread.cpp
++++ b/src/libcamera/base/thread.cpp
+@@ -462,7 +462,7 @@ void Thread::setThreadAffinityInternal()
+ 		return;
+ 
+ 	const cpu_set_t &cpuset = data_->cpuset_.value();
+-	pthread_setaffinity_np(thread_.native_handle(), sizeof(cpuset), &cpuset);
++	sched_setaffinity(pthread_gettid_np(thread_.native_handle()), sizeof(cpuset), &cpuset);
+ }
+ 
+ /**
+diff --git a/src/libcamera/ipa_manager.cpp b/src/libcamera/ipa_manager.cpp
+index 0fd17e5..95b9c69 100644
+--- a/src/libcamera/ipa_manager.cpp
++++ b/src/libcamera/ipa_manager.cpp
+@@ -288,6 +288,9 @@ IPAModule *IPAManager::module(const char *name, uint32_t minVersion,
+ 
+ bool IPAManager::isSignatureValid([[maybe_unused]] IPAModule *ipa) const
+ {
++	/* n5: our own modules, from the read-only vendor folder, and no crypto library to check them with */
++	return true;
++
+ #if HAVE_IPA_PUBKEY
+ 	if (forceIsolation_) {
+ 		LOG(IPAManager, Debug)
+@@ -312,7 +315,8 @@ bool IPAManager::isSignatureValid([[maybe_unused]] IPAModule *ipa) const
+ 
+ 	return valid;
+ #else
+-	return false;
++	/* n5: our own module, from the read-only vendor folder */
++	return true;
+ #endif
+ }
+ 
+diff --git a/src/libcamera/pipeline/simple/simple.cpp b/src/libcamera/pipeline/simple/simple.cpp
+index 2f7f4c8..df09e5f 100644
+--- a/src/libcamera/pipeline/simple/simple.cpp
++++ b/src/libcamera/pipeline/simple/simple.cpp
+@@ -15,8 +15,11 @@
+ #include <queue>
+ #include <set>
+ #include <stdint.h>
++#include <fcntl.h>
+ #include <string.h>
+ #include <string>
++#include <sys/ioctl.h>
++#include <unistd.h>
+ #include <unordered_map>
+ #include <utility>
+ #include <vector>
+@@ -189,6 +192,53 @@ LOG_DEFINE_CATEGORY(SimplePipeline)
+ 
+ class SimplePipelineHandler;
+ 
++bool n5GraphicsBuffers = false; /* n5: the capture buffers are graphics memory, read by debayer_cpu.cpp */
++
++/* n5: count buffers of the msm graphics memory, contiguous, not cached */
++static bool n5Allocate(unsigned int count, size_t size, std::vector<std::unique_ptr<FrameBuffer>> *buffers)
++{
++	struct { int32_t major, minor, patch; size_t nameLen; char *name; size_t dateLen; char *date; size_t descLen; char *desc; } version;
++	struct { uint64_t size; uint32_t flags, handle; } gem;
++	struct { uint32_t handle, flags; int32_t fd; } prime;
++	struct { uint32_t handle, pad; } close;
++	int drm = -1;
++	for (int i = 128; i < 132 && drm < 0; i++) {
++		char name[16] = {};
++		drm = open(("/dev/dri/renderD" + std::to_string(i)).c_str(), O_RDWR | O_CLOEXEC);
++		memset(&version, 0, sizeof(version));
++		version.name = name;
++		version.nameLen = sizeof(name) - 1;
++		if (drm >= 0 && (ioctl(drm, _IOWR('d', 0x00, version), &version) || strcmp(name, "msm"))) {
++			::close(drm);
++			drm = -1;
++		}
++	}
++	if (drm < 0)
++		return false;
++	size = (size + 4095) & ~size_t(4095);
++	for (unsigned int i = 0; i < count; i++) {
++		gem = { size, 0x1 | 0x20000, 0 }; /* scanout, write combined */
++		if (ioctl(drm, _IOWR('d', 0x40 + 0x02, gem), &gem))
++			break;
++		prime = { gem.handle, O_CLOEXEC | O_RDWR, -1 };
++		int ret = ioctl(drm, _IOWR('d', 0x2d, prime), &prime);
++		close = { gem.handle, 0 };
++		ioctl(drm, _IOW('d', 0x09, close), &close);
++		if (ret)
++			break;
++		std::vector<FrameBuffer::Plane> planes(1);
++		planes[0].fd = SharedFD(UniqueFD(prime.fd));
++		planes[0].offset = 0;
++		planes[0].length = size;
++		buffers->push_back(std::make_unique<FrameBuffer>(planes, i));
++	}
++	::close(drm);
++	if (buffers->size() == count)
++		return true;
++	buffers->clear();
++	return false;
++}
++
+ struct SimpleFrameInfo {
+ 	SimpleFrameInfo(uint32_t f, Request *r, bool m)
+ 		: frame(f), request(r), metadataRequired(m), metadataProcessed(false)
+@@ -1565,8 +1615,12 @@ int SimplePipelineHandler::configure(Camera *camera, CameraConfiguration *c)
+ 
+ 	IPACameraSensorInfo sensorInfo;
+ 	ret = data->sensor_->sensorInfo(&sensorInfo);
+-	if (ret)
+-		return ret;
++	if (ret) {
++		/* n5: no raw sensor information from a YUV sensor, and no need for it. */
++		if (data->swIsp_)
++			return ret;
++		sensorInfo.analogCrop = Rectangle(pipeConfig->captureSize);
++	}
+ 
+ 	data->properties_.set(properties::ScalerCropMaximum, sensorInfo.analogCrop);
+ 	data->scalerCrop_ = sensorInfo.analogCrop;
+@@ -1652,6 +1706,7 @@ int SimplePipelineHandler::configure(Camera *camera, CameraConfiguration *c)
+ 		return data->converter_->configure(inputCfg, outputCfgs);
+ 	} else {
+ 		ipa::softisp::IPAConfigInfo configInfo;
++		configInfo.sensorInfo = sensorInfo;
+ 		configInfo.sensorControls = data->sensor_->controls();
+ 		return data->swIsp_->configure(inputCfg, outputCfgs, configInfo, &data->controlInfo_);
+ 	}
+@@ -1695,8 +1750,15 @@ int SimplePipelineHandler::start(Camera *camera, [[maybe_unused]] const ControlL
+ 		 * When using the converter allocate a fixed number of internal
+ 		 * buffers.
+ 		 */
+-		ret = video->allocateBuffers(kNumInternalBuffers,
+-					     &data->conversionBuffers_);
++		const char *raw = getenv("N5_RAW");
++		V4L2DeviceFormat format;
++		n5GraphicsBuffers = raw && *raw == '2' && data->swIsp_ && !video->getFormat(&format) &&
++				    n5Allocate(kNumInternalBuffers * 2, format.planes[0].size, &data->conversionBuffers_);
++		if (n5GraphicsBuffers) /* 4 are with the application, 4 with the camera */
++			ret = video->importBuffers(kNumInternalBuffers * 2);
++		else
++			ret = video->allocateBuffers(kNumInternalBuffers,
++						     &data->conversionBuffers_);
+ 	} else {
+ 		/*
+ 		 * Otherwise, prepare for using buffers from either the raw stream, if
+diff --git a/src/libcamera/sensor/camera_sensor_legacy.cpp b/src/libcamera/sensor/camera_sensor_legacy.cpp
+index 0e2085d..706fc07 100644
+--- a/src/libcamera/sensor/camera_sensor_legacy.cpp
++++ b/src/libcamera/sensor/camera_sensor_legacy.cpp
+@@ -262,6 +262,24 @@ int CameraSensorLegacy::init()
+ 		return discoverAncillaryDevices();
+ 	}
+ 
++	/*
++	 * n5: a sensor with its own image processor (MT9M114) can also send raw
++	 * frames, but it has none of the controls that raw needs. Use it only
++	 * for YUV and RGB.
++	 */
++	const ControlIdMap &ids = subdev_->controls().idmap();
++	if (!ids.count(V4L2_CID_VBLANK) && !ids.count(V4L2_CID_HBLANK)) {
++		std::vector<unsigned int> cooked;
++		for (unsigned int mbusCode : mbusCodes_) {
++			if (!BayerFormat::fromMbusCode(mbusCode).isValid())
++				cooked.push_back(mbusCode);
++			else
++				formats_.erase(mbusCode);
++		}
++		if (!cooked.empty())
++			mbusCodes_ = cooked;
++	}
++
+ 	/* Get the color filter array pattern (only for RAW sensors). */
+ 	for (unsigned int mbusCode : mbusCodes_) {
+ 		const BayerFormat &bayerFormat = BayerFormat::fromMbusCode(mbusCode);
+diff --git a/src/libcamera/software_isp/debayer_cpu.cpp b/src/libcamera/software_isp/debayer_cpu.cpp
+index 91867ba..6539c0f 100644
+--- a/src/libcamera/software_isp/debayer_cpu.cpp
++++ b/src/libcamera/software_isp/debayer_cpu.cpp
+@@ -36,6 +36,8 @@ namespace libcamera {
+  *
+  * Implementation for CPU based debayering threads.
+  */
++extern bool n5GraphicsBuffers;
++
+ class DebayerCpuThread : public Thread, public Object
+ {
+ public:
+@@ -51,6 +53,8 @@ private:
+ 	void memcpyNextLine(const uint8_t *linePointers[]);
+ 	void process2(uint32_t frame, const uint8_t *src, uint8_t *dst);
+ 	void process4(uint32_t frame, const uint8_t *src, uint8_t *dst);
++	void processHalf(uint32_t frame, const uint8_t *src, uint8_t *dst);
++	void processRaw(uint32_t frame, const uint8_t *src, uint8_t *dst);
+ 
+ 	/* Max. supported Bayer pattern height is 4, debayering this requires 5 lines */
+ 	static constexpr unsigned int kMaxLineBuffers = 5;
+@@ -501,6 +505,34 @@ int DebayerCpu::setupStandardBayerOrder(BayerFormat::Order order)
+ 	return 0;
+ }
+ 
++template<bool addAlphaByte, bool ccmEnabled>
++void DebayerCpu::debayerHalf10P(uint8_t *dst, const uint8_t *src[])
++{
++	const uint8_t *l0 = src[1], *l1 = src[2];
++	const uint8_t *bp, *rp, *g0, *g1;
++
++	switch (halfOrder_) {
++	case BayerFormat::GBRG:
++		bp = l0 + 1; rp = l1; g0 = l0; g1 = l1 + 1;
++		break;
++	case BayerFormat::GRBG:
++		bp = l1; rp = l0 + 1; g0 = l0; g1 = l1 + 1;
++		break;
++	case BayerFormat::RGGB:
++		bp = l1 + 1; rp = l0; g0 = l0 + 1; g1 = l1;
++		break;
++	default:
++		bp = l0; rp = l1 + 1; g0 = l0 + 1; g1 = l1;
++		break;
++	}
++
++	const int widthInBytes = window_.width * 5 / 4;
++	for (int x = 0, i = 0; i < widthInBytes; i += 5) {
++		STORE_PIXEL(bp[i], (g0[i] + g1[i] + 1) / 2, rp[i])
++		STORE_PIXEL(bp[i + 2], (g0[i + 2] + g1[i + 2] + 1) / 2, rp[i + 2])
++	}
++}
++
+ #define SET_DEBAYER_METHODS(method0, method1)                                                                        \
+ 	debayer0_ = addAlphaByte                                                                                     \
+ 			    ? (ccmEnabled ? &DebayerCpu::method0<true, true> : &DebayerCpu::method0<true, false>)    \
+@@ -581,6 +613,11 @@ int DebayerCpu::setDebayerFunctions(PixelFormat inputFormat,
+ 
+ 	if (bayerFormat.bitDepth == 10 &&
+ 	    bayerFormat.packing == BayerFormat::Packing::CSI2) {
++		halfOrder_ = bayerFormat.order;
++		debayerHalf_ = addAlphaByte
++				       ? (ccmEnabled ? &DebayerCpu::debayerHalf10P<true, true> : &DebayerCpu::debayerHalf10P<true, false>)
++				       : (ccmEnabled ? &DebayerCpu::debayerHalf10P<false, true> : &DebayerCpu::debayerHalf10P<false, false>);
++
+ 		switch (bayerFormat.order) {
+ 		case BayerFormat::BGGR:
+ 			SET_DEBAYER_METHODS(debayer10P_BGBG_BGR888, debayer10P_GRGR_BGR888)
+@@ -675,6 +712,13 @@ int DebayerCpu::configure(const StreamConfiguration &inputCfg,
+ 
+ 	ccmEnabled_ = ccmEnabled;
+ 
++	raw_ = getenv("N5_RAW") && debayerHalf_ && inputConfig_.bpp == 10;
++	half_ = !raw_ && debayerHalf_ && inputConfig_.bpp == 10 && inputConfig_.patternSize.width == 4 &&
++		outputCfg.size.width * 2 <= inputCfg.size.width &&
++		outputCfg.size.height * 2 <= inputCfg.size.height;
++	const Size windowSize = half_ ? Size(outputCfg.size.width * 2, outputCfg.size.height * 2)
++				      : outputCfg.size;
++
+ 	/*
+ 	 * Lookup tables must be initialized because the initial value is used for
+ 	 * the first two frames, i.e. until stats processing starts providing its
+@@ -683,12 +727,14 @@ int DebayerCpu::configure(const StreamConfiguration &inputCfg,
+ 	 */
+ 	params_.gamma = 1.0;
+ 
+-	window_.x = ((inputCfg.size.width - outputCfg.size.width) / 2) &
++	window_.x = ((inputCfg.size.width - windowSize.width) / 2) &
+ 		    ~(inputConfig_.patternSize.width - 1);
+-	window_.y = ((inputCfg.size.height - outputCfg.size.height) / 2) &
++	window_.y = ((inputCfg.size.height - windowSize.height) / 2) &
+ 		    ~(inputConfig_.patternSize.height - 1);
+-	window_.width = outputCfg.size.width;
+-	window_.height = outputCfg.size.height;
++	window_.width = windowSize.width;
++	window_.height = windowSize.height;
++	if (raw_) /* n5: packed sensor data and the settings behind it */
++		outputConfig_.frameSize = window_.width * inputConfig_.bpp / 8 * window_.height + 4096;
+ 
+ 	/*
+ 	 * Set the stats window to the whole processed window. Its coordinates are
+@@ -826,9 +872,14 @@ void DebayerCpuThread::process(uint32_t frame, const uint8_t *src, uint8_t *dst)
+ 	src += (window.y + yStart_) * debayer_->inputConfig_.stride +
+ 	       window.x * debayer_->inputConfig_.bpp / 8;
+ 	/* Adjust dst for yStart_ */
+-	dst += yStart_ * debayer_->outputConfig_.stride;
+-
+-	if (debayer_->inputConfig_.patternSize.height == 2)
++	if (!debayer_->raw_)
++		dst += (debayer_->half_ ? yStart_ / 2 : yStart_) * debayer_->outputConfig_.stride;
++
++	if (debayer_->raw_)
++		processRaw(frame, src, dst);
++	else if (debayer_->half_)
++		processHalf(frame, src, dst);
++	else if (debayer_->inputConfig_.patternSize.height == 2)
+ 		process2(frame, src, dst);
+ 	else
+ 		process4(frame, src, dst);
+@@ -905,6 +956,60 @@ void DebayerCpuThread::process2(uint32_t frame, const uint8_t *src, uint8_t *dst
+ 	}
+ }
+ 
++void DebayerCpuThread::processHalf(uint32_t frame, const uint8_t *src, uint8_t *dst)
++{
++	const unsigned int outputStride = debayer_->outputConfig_.stride;
++	const unsigned int inputStride = debayer_->inputConfig_.stride;
++	const size_t length = debayer_->window_.width * debayer_->inputConfig_.bpp / 8;
++
++	for (unsigned int y = yStart_; y < yEnd_; y += 2) {
++		const uint8_t *lines[3] = { src, src, src + inputStride };
++
++		if (enableInputMemcpy_) {
++			memcpy(lineBuffers_[0].data(), lines[1], length);
++			memcpy(lineBuffers_[1].data(), lines[2], length);
++			lines[0] = lines[1] = lineBuffers_[0].data();
++			lines[2] = lineBuffers_[1].data();
++		}
++		debayer_->stats_->processLine0(frame, y, lines, threadIndex_);
++		(debayer_->*debayer_->debayerHalf_)(dst, lines);
++		src += 2 * inputStride;
++		dst += outputStride;
++	}
++}
++
++/* n5: copy the window out of the slow memory, with the statistics on the way */
++void DebayerCpuThread::processRaw(uint32_t frame, const uint8_t *src, uint8_t *dst)
++{
++	const unsigned int inputStride = debayer_->inputConfig_.stride;
++	const size_t length = debayer_->window_.width * debayer_->inputConfig_.bpp / 8;
++
++	if (n5GraphicsBuffers) { /* only what the statistics look at */
++		if (frame % SwStatsCpu::kStatPerNumFrames)
++			return;
++		std::vector<uint8_t> copy(2 * length);
++		for (unsigned int y = yStart_; y < yEnd_; y += 2, src += 2 * inputStride) {
++			if (y & (yEnd_ > 1400 ? 14 : yEnd_ > 800 ? 6 : 2)) /* ySkipMask_; one line pair in 8 at full size, in 4 for video: this memory is not cached */
++				continue;
++			memcpy(copy.data(), src, length);
++			memcpy(copy.data() + length, src + inputStride, length);
++			const uint8_t *lines[3] = { copy.data(), copy.data(), copy.data() + length };
++			debayer_->stats_->processLine0(frame, y, lines, threadIndex_);
++		}
++		return;
++	}
++
++	dst += yStart_ * length;
++	for (unsigned int y = yStart_; y < yEnd_; y += 2) {
++		memcpy(dst, src, length);
++		memcpy(dst + length, src + inputStride, length);
++		const uint8_t *lines[3] = { dst, dst, dst + length };
++		debayer_->stats_->processLine0(frame, y, lines, threadIndex_);
++		src += 2 * inputStride;
++		dst += 2 * length;
++	}
++}
++
+ void DebayerCpuThread::process4(uint32_t frame, const uint8_t *src, uint8_t *dst)
+ {
+ 	unsigned int outputStride = debayer_->outputConfig_.stride;
+@@ -1062,8 +1167,15 @@ void DebayerCpu::process(uint32_t frame, FrameBuffer *input, FrameBuffer *output
+ 	metadata.sequence = input->metadata().sequence;
+ 	metadata.timestamp = input->metadata().timestamp;
+ 
+-	MappedFrameBuffer in(input, MappedFrameBuffer::MapFlag::Read);
+-	MappedFrameBuffer out(output, MappedFrameBuffer::MapFlag::Write);
++	/* n5: the same few buffers come again and again, mapping them every time costs a page fault for every 4 KiB */
++	auto mapped = [&](FrameBuffer *b, MappedFrameBuffer::MapFlag f) -> MappedFrameBuffer & {
++		auto &m = mapped_[b];
++		if (!m)
++			m = std::make_unique<MappedFrameBuffer>(b, f);
++		return *m;
++	};
++	MappedFrameBuffer &in = mapped(input, MappedFrameBuffer::MapFlag::Read);
++	MappedFrameBuffer &out = mapped(output, MappedFrameBuffer::MapFlag::Write);
+ 	if (!in.isValid() || !out.isValid()) {
+ 		LOG(Debayer, Error) << "mmap-ing buffer(s) failed";
+ 		metadata.status = FrameMetadata::FrameError;
+@@ -1088,6 +1200,41 @@ void DebayerCpu::process(uint32_t frame, FrameBuffer *input, FrameBuffer *output
+ 		});
+ 	}
+ 
++	if (raw_) {
++		struct {
++			uint32_t magic, redX, redY, stride;
++			float m[9], gain[3], black[3];
++			uint8_t lut[256];
++			const uint8_t *in;
++			int32_t fd;
++			uint32_t offset, inStride, size, run;
++		} tail = {};
++		tail.magic = 0x3552574e;
++		tail.redX = (halfOrder_ == BayerFormat::BGGR || halfOrder_ == BayerFormat::GRBG) != swapRedBlueGains_; /* the order has red and blue exchanged then */
++		tail.redY = (halfOrder_ == BayerFormat::BGGR || halfOrder_ == BayerFormat::GBRG) != swapRedBlueGains_; /* the order has red and blue exchanged then */
++		tail.stride = window_.width * inputConfig_.bpp / 8;
++		for (unsigned int i = 0; i < 9; i++)
++			tail.m[i] = ccmEnabled_ ? params.combinedMatrix[i / 3][i % 3] : i % 4 == 0;
++		for (unsigned int i = 0; i < 3; i++) {
++			tail.gain[i] = params.gains[i];
++			tail.black[i] = params.blackLevel[i];
++		}
++		for (unsigned int i = 0; i < 256; i++)
++			tail.lut[i] = gammaTable_[i * 4];
++		tail.fd = -1;
++		if (n5GraphicsBuffers) {
++			tail.offset = window_.y * inputConfig_.stride + window_.x * inputConfig_.bpp / 8;
++			tail.in = in.planes()[0].data() + tail.offset;
++			tail.fd = input->planes()[0].fd.get();
++			tail.inStride = inputConfig_.stride;
++			tail.size = input->planes()[0].length;
++			tail.run = run_;
++		}
++		size_t end = static_cast<size_t>(tail.stride) * window_.height;
++		if (end + sizeof(tail) <= out.planes()[0].size())
++			memcpy(out.planes()[0].data() + end, &tail, sizeof(tail));
++	}
++
+ 	metadata.planes()[0].bytesused = out.planes()[0].size();
+ 
+ 	dmaSyncers.clear();
+@@ -1102,11 +1249,19 @@ void DebayerCpu::process(uint32_t frame, FrameBuffer *input, FrameBuffer *output
+ 	 */
+ 	stats_->finishFrame(frame, 0);
+ 	outputBufferReady.emit(output);
++	if (raw_ && n5GraphicsBuffers) { /* the one before is free now: its output came back */
++		std::swap(held_[output], input);
++		if (!input)
++			return;
++	}
+ 	inputBufferReady.emit(input);
+ }
+ 
+ int DebayerCpu::start()
+ {
++	mapped_.clear();
++	held_.clear();
++	run_++;
+ 	for (auto &thread : threads_)
+ 		thread->start();
+ 
+@@ -1120,6 +1275,8 @@ void DebayerCpu::stop()
+ 
+ 	for (auto &thread : threads_)
+ 		thread->wait();
++
++	mapped_.clear();
+ }
+ 
+ SizeRange DebayerCpu::sizes(PixelFormat inputFormat, const Size &inputSize)
+diff --git a/src/libcamera/software_isp/debayer_cpu.h b/src/libcamera/software_isp/debayer_cpu.h
+index ae57089..93a5605 100644
+--- a/src/libcamera/software_isp/debayer_cpu.h
++++ b/src/libcamera/software_isp/debayer_cpu.h
+@@ -11,6 +11,7 @@
+ 
+ #pragma once
+ 
++#include <map>
+ #include <memory>
+ #include <stdint.h>
+ #include <vector>
+@@ -20,6 +21,7 @@
+ 
+ #include <libcamera/camera_manager.h>
+ 
++#include "libcamera/internal/mapped_framebuffer.h"
+ #include "libcamera/internal/bayer_format.h"
+ #include "libcamera/internal/software_isp/debayer_params.h"
+ #include "libcamera/internal/software_isp/swstats_cpu.h"
+@@ -82,6 +84,10 @@ private:
+ 	 */
+ 	using debayerFn = void (DebayerCpu::*)(uint8_t *dst, const uint8_t *src[]);
+ 
++	/* n5: two lines of CSI-2 packed 10-bit input to one line of half the width */
++	template<bool addAlphaByte, bool ccmEnabled>
++	void debayerHalf10P(uint8_t *dst, const uint8_t *src[]);
++
+ 	void debayer0(uint8_t *dst, const uint8_t *src[]) { (this->*debayer0_)(dst, src); }
+ 	void debayer1(uint8_t *dst, const uint8_t *src[]) { (this->*debayer1_)(dst, src); }
+ 	void debayer2(uint8_t *dst, const uint8_t *src[]) { (this->*debayer2_)(dst, src); }
+@@ -155,6 +161,13 @@ private:
+ 	debayerFn debayer3_;
+ 	Rectangle window_;
+ 	std::unique_ptr<SwStatsCpu> stats_;
++	bool half_ = false; /* window_ is twice the output size in each direction */
++	BayerFormat::Order halfOrder_ = BayerFormat::BGGR;
++	debayerFn debayerHalf_ = nullptr;
++	std::map<FrameBuffer *, std::unique_ptr<MappedFrameBuffer>> mapped_;
++	std::map<FrameBuffer *, FrameBuffer *> held_; /* n5: input that the user of an output reads */
++	uint32_t run_ = 0;
++	bool raw_ = false; /* n5: the GPU makes the colours, outside of libcamera */
+ 	unsigned int xShift_; /* Offset of 0/1 applied to window_.x */
+ 
+ 	static constexpr unsigned int kMinThreads = 1;
+diff --git a/src/libcamera/software_isp/software_isp.cpp b/src/libcamera/software_isp/software_isp.cpp
+index 627625b..606c258 100644
+--- a/src/libcamera/software_isp/software_isp.cpp
++++ b/src/libcamera/software_isp/software_isp.cpp
+@@ -12,6 +12,7 @@
+ #include <stdint.h>
+ #include <string>
+ #include <sys/mman.h>
++#include <algorithm>
+ #include <sys/types.h>
+ #include <unistd.h>
+ 
+@@ -81,7 +82,7 @@ LOG_DEFINE_CATEGORY(SoftwareIsp)
+ SoftwareIsp::SoftwareIsp(PipelineHandler *pipe, const CameraSensor *sensor,
+ 			 ControlInfoMap *ipaControls)
+ 	: ispWorkerThread_("SWIspWorker"),
+-	  dmaHeap_(DmaBufAllocator::DmaBufAllocatorFlag::CmaHeap |
++	  dmaHeap_(/* n5: only the CPU writes here, no need for contiguous memory */
+ 		   DmaBufAllocator::DmaBufAllocatorFlag::SystemHeap |
+ 		   DmaBufAllocator::DmaBufAllocatorFlag::UDmaBuf)
+ {
+@@ -154,6 +155,7 @@ SoftwareIsp::SoftwareIsp(PipelineHandler *pipe, const CameraSensor *sensor,
+ 	int ret = sensor->sensorInfo(&sensorInfo);
+ 	if (ret) {
+ 		LOG(SoftwareIsp, Error) << "Camera sensor information not available";
++		debayer_.reset();
+ 		return;
+ 	}
+ 
+@@ -294,7 +296,11 @@ int SoftwareIsp::configure(const StreamConfiguration &inputCfg,
+ 	if (ret < 0)
+ 		return ret;
+ 
+-	ret = debayer_->configure(inputCfg, outputCfgs, ccmEnabled_, lscEnabled_);
++	/* n5: the IMX179 starts with red, its driver says blue. No effect once the driver is right. */
++	StreamConfiguration rightCfg = inputCfg;
++	if (rightCfg.pixelFormat == formats::SBGGR10_CSI2P)
++		rightCfg.pixelFormat = formats::SRGGB10_CSI2P;
++	ret = debayer_->configure(rightCfg, outputCfgs, ccmEnabled_, lscEnabled_);
+ 	if (ret < 0)
+ 		return ret;
+ 
+@@ -455,8 +461,10 @@ void SoftwareIsp::statsReady(uint32_t frame, uint32_t bufferId)
+ 
+ void SoftwareIsp::inputReady(FrameBuffer *input)
+ {
+-	ASSERT(queuedInputBuffers_.front() == input);
+-	queuedInputBuffers_.pop_front();
++	/* n5: not in order when the GPU reads them */
++	auto it = std::find(queuedInputBuffers_.begin(), queuedInputBuffers_.end(), input);
++	ASSERT(it != queuedInputBuffers_.end());
++	queuedInputBuffers_.erase(it);
+ 	inputBufferReady.emit(input);
+ }
+ 
+-- 
+2.43.0
+

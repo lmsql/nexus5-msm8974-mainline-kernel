@@ -1,0 +1,42 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: lmsql <370903475+lmsql@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 18:10:00 +0000
+Subject: [PATCH 3/6] u_gralloc: one-channel buffers (R_8)
+
+Android 14 and later use them for the gain maps of photos.
+---
+ src/util/u_gralloc/u_gralloc_internal.c | 4 ++++
+ 1 file changed, 4 insertions(+)
+
+diff --git a/src/util/u_gralloc/u_gralloc_internal.c b/src/util/u_gralloc/u_gralloc_internal.c
+index b8bdfec..9fe4cf0 100644
+--- a/src/util/u_gralloc/u_gralloc_internal.c
++++ b/src/util/u_gralloc/u_gralloc_internal.c
+@@ -19,6 +19,8 @@ enum chroma_order {
+    YCrCb,
+ };
+ 
++#define N5_R_8 0x38 /* aidl PixelFormat::R_8, the gain maps of Android 14 and later; not in the NDK headers of this level */
++
+ struct droid_yuv_format {
+    /* Lookup keys */
+    int native;                     /* HAL_PIXEL_FORMAT_ */
+@@ -98,6 +100,7 @@ get_hal_format_bpp(int native)
+       bpp = 2;
+       break;
+    case HAL_PIXEL_FORMAT_STENCIL_8:
++   case N5_R_8:
+       bpp = 1;
+       break;
+    default:
+@@ -136,6 +139,7 @@ get_fourcc_from_hal_format(int native)
+     * value.
+     */
+    case HAL_PIXEL_FORMAT_STENCIL_8:
++   case N5_R_8:
+       return DRM_FORMAT_R8;
+    case HAL_PIXEL_FORMAT_DEPTH_16:
+       return DRM_FORMAT_R16;
+-- 
+2.43.0
+

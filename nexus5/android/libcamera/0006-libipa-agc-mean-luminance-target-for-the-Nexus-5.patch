@@ -1,0 +1,119 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: lmsql <370903475+lmsql@users.noreply.github.com>
+Date: Sun, 27 Dec 2026 21:51:37 +0000
+Subject: [PATCH 6/6] libipa: agc: mean luminance target for the Nexus 5
+
+---
+ src/ipa/libipa/agc.cpp                |  9 ++++--
+ src/ipa/libipa/agc_mean_luminance.cpp | 41 +++++++++++++++++++++++++--
+ src/ipa/libipa/agc_mean_luminance.h   |  6 ++++
+ 3 files changed, 52 insertions(+), 4 deletions(-)
+
+diff --git a/src/ipa/libipa/agc.cpp b/src/ipa/libipa/agc.cpp
+index 4b2e65f..5909fe2 100644
+--- a/src/ipa/libipa/agc.cpp
++++ b/src/ipa/libipa/agc.cpp
+@@ -613,8 +613,11 @@ void AgcAlgorithm::queueRequest(const agc::Session &session, agc::ActiveState &s
+ 			 * \todo Check the previous frame at prepare() time
+ 			 * instead of saving a flag here
+ 			 */
+-			if (!state.autoExposureEnabled && !controls.get(controls::ExposureTime))
++			if (!state.autoExposureEnabled && !controls.get(controls::ExposureTime)) {
+ 				frameContext.autoExposureModeChange = true;
++				/* hammerhead: this frame may never reach prepare() */
++				state.manual.exposure = state.automatic.exposure;
++			}
+ 		}
+ 
+ 		const auto &agEnable = controls.get(controls::AnalogueGainMode);
+@@ -631,8 +634,10 @@ void AgcAlgorithm::queueRequest(const agc::Session &session, agc::ActiveState &s
+ 			 * set, use the last computed value, which we don't
+ 			 * know until prepare() so save this information.
+ 			 */
+-			if (!state.autoGainEnabled && !controls.get(controls::AnalogueGain))
++			if (!state.autoGainEnabled && !controls.get(controls::AnalogueGain)) {
+ 				frameContext.autoGainModeChange = true;
++				state.manual.gain = state.automatic.gain;
++			}
+ 		}
+ 	}
+ 
+diff --git a/src/ipa/libipa/agc_mean_luminance.cpp b/src/ipa/libipa/agc_mean_luminance.cpp
+index 0c5ad46..7564d11 100644
+--- a/src/ipa/libipa/agc_mean_luminance.cpp
++++ b/src/ipa/libipa/agc_mean_luminance.cpp
+@@ -524,6 +524,8 @@ void AgcMeanLuminance::configure(utils::Duration lineDuration,
+ 	luxWarningEnabled_ = true;
+ 	filteredExposure_ = 0s;
+ 	frameCount_ = 0;
++	comp_ = 1.0;
++	compHold_ = 0;
+ }
+ 
+ /**
+@@ -778,8 +780,43 @@ AgcMeanLuminance::calculateNewEv(const Params &params)
+ 		return { exposureModeHelper.splitExposure(10ms), yTarget };
+ 	}
+ 
+-	double gain = estimateInitialGain(params.traits, yTarget);
+-	gain = constraintClampGain(params, gain);
++	/*
++	 * hammerhead: a compensation moves the exposure itself, by exactly that
++	 * factor and at once. The brightness the picture then has is measured and
++	 * held from there on, so the exposure still follows the scene. Applied to
++	 * the target only, the lower constraint (the brightest 2 % at half scale)
++	 * undid every compensation below zero, and clipped highlights made one
++	 * above zero too strong.
++	 */
++	const double comp = params.exposureCompensation;
++	const bool started = frameCount_ >= kNumStartupFrames || compHold_ || comp_ != 1.0;
++	if (started && utils::abs_diff(comp / comp_, 1.0) > 0.02) {
++		filteredExposure_ = filteredExposure_ * (comp / comp_);
++		comp_ = comp;
++		compHold_ = 1;
++		compLast_ = 0s;
++	}
++
++	if (compHold_) {
++		const utils::Duration seen = params.effectiveExposureValue;
++		const bool there = utils::abs_diff(seen / filteredExposure_, 1.0) < 0.04;
++		const bool still = compHold_ > 4 && compLast_ > 0s && utils::abs_diff(seen / compLast_, 1.0) < 0.01;
++
++		compLast_ = seen;
++		if (!there && !still && compHold_++ < 12)
++			return { exposureModeHelper.splitExposure(filteredExposure_), yTarget };
++
++		/* a sensor limit: what the picture would have at the wanted exposure */
++		compY_ = std::clamp(params.traits.estimateLuminance(1.0) * (filteredExposure_ / seen),
++				    0.002, kMaxRelativeLuminanceTarget);
++		compHold_ = 0;
++	}
++
++	double gain;
++	if (comp_ != 1.0)
++		gain = estimateInitialGain(params.traits, compY_);
++	else
++		gain = constraintClampGain(params, estimateInitialGain(params.traits, effectiveYTarget(params.lux, 1.0)));
+ 
+ 	/*
+ 	 * We don't check whether we're already close to the target, because
+diff --git a/src/ipa/libipa/agc_mean_luminance.h b/src/ipa/libipa/agc_mean_luminance.h
+index ffd1f1e..9a70703 100644
+--- a/src/ipa/libipa/agc_mean_luminance.h
++++ b/src/ipa/libipa/agc_mean_luminance.h
+@@ -95,6 +95,12 @@ private:
+ 	mutable bool luxWarningEnabled_;
+ 	uint64_t frameCount_;
+ 
++	/* hammerhead: exposure compensation, see calculateNewEv() */
++	double comp_ = 1.0;
++	double compY_ = 0;
++	unsigned int compHold_ = 0;
++	utils::Duration compLast_;
++
+ 	std::vector<AgcConstraint> additionalConstraints_;
+ 
+ 	Pwl relativeLuminanceTarget_;
+-- 
+2.43.0
+

@@ -1,0 +1,34 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: lmsql <370903475+lmsql@users.noreply.github.com>
+Date: Wed, 30 Dec 2026 02:41:02 +0000
+Subject: [PATCH 5/6] freedreno: no staging buffer for buffers without a
+ blitter
+
+Without ctx->blit() the copy back from a staging buffer would be a draw with
+a buffer as the render target. That does not work on a3xx and the data is
+lost. Wait for the buffer instead.
+---
+ src/gallium/drivers/freedreno/freedreno_resource.c | 7 ++++++-
+ 1 file changed, 6 insertions(+), 1 deletion(-)
+
+diff --git a/src/gallium/drivers/freedreno/freedreno_resource.c b/src/gallium/drivers/freedreno/freedreno_resource.c
+index 2b498f6..82c322a 100644
+--- a/src/gallium/drivers/freedreno/freedreno_resource.c
++++ b/src/gallium/drivers/freedreno/freedreno_resource.c
+@@ -920,7 +920,12 @@ resource_transfer_map(struct pipe_context *pctx, struct pipe_resource *prsc,
+              * already had rendering flushed for all tiles.  So we can
+              * use a staging buffer to do the upload.
+              */
+-            if (is_renderable(prsc))
++            /* Without a ctx->blit() the copy back would be a draw with a buffer
++             * as the render target.  That does not work and loses the data, so
++             * wait for the buffer instead.
++             */
++            if (is_renderable(prsc) &&
++                (prsc->target != PIPE_BUFFER || ctx->blit))
+                staging_rsc = fd_alloc_staging(ctx, rsc, level, box, usage);
+             if (staging_rsc) {
+                trans->staging_prsc = &staging_rsc->b.b;
+-- 
+2.43.0
+

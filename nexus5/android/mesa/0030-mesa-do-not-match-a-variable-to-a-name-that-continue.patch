@@ -1,0 +1,50 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Timothy Arceri <tarceri@itsqueeze.com>
+Date: Mon, 14 Dec 2026 11:19:42 +1100
+Subject: [PATCH] mesa: do not match a variable to a name that continues with a
+ '.'
+
+When the resource hash has no entry for a name,
+_mesa_program_resource_find_name() searches the resource list. For
+uniforms, buffer variables, transform feedback varyings and
+subroutines it accepted a resource whose name is followed by a '.' in
+the name it was given. With
+
+   VS: uniform float N;
+   FS: uniform N { float a[2][2]; } inst;
+
+GL_ACTIVE_VARIABLES of block N looks its members up as "N.a[0]" and
+"N.a[1]". The hash lookup strips the "[0]" and misses, and the search
+then returned the uniform N for both, instead of "N.a[0][0]" and
+"N.a[1][0]".
+
+A '.' after a block name leads to one of its members, but a variable
+followed by a '.' is never the variable asked for: the members of a
+struct are resources of their own, and the spec only matches a
+variable by its exact name or with "[0]" appended. The match goes back
+to when blocks, uniforms and varyings shared one case. Only accept it
+for blocks.
+
+Cc: mesa-stable
+Generated-by: LLM
+Part-of: <https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests/47283>
+(cherry picked from commit a7ee7b5698263ff14c595bf7cd98e54c731e8058)
+---
+ src/mesa/main/shader_query.cpp | 4 ----
+ 1 file changed, 4 deletions(-)
+
+diff --git a/src/mesa/main/shader_query.cpp b/src/mesa/main/shader_query.cpp
+index a949814..e6615d6 100644
+--- a/src/mesa/main/shader_query.cpp
++++ b/src/mesa/main/shader_query.cpp
+@@ -784,10 +784,6 @@ _mesa_program_resource_find_name(struct gl_shader_program *shProg,
+          case GL_TESS_EVALUATION_SUBROUTINE:
+          case GL_TASK_SUBROUTINE_EXT:
+          case GL_MESH_SUBROUTINE_EXT:
+-            if (name[rname.length] == '.') {
+-               return res;
+-            }
+-            FALLTHROUGH;
+          case GL_PROGRAM_INPUT:
+          case GL_PROGRAM_OUTPUT:
+             if (name[rname.length] == '\0') {

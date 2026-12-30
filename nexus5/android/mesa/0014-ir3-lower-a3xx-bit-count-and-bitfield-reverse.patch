@@ -1,0 +1,46 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Dmitry Baryshkov <dmitry.baryshkov@oss.qualcomm.com>
+Date: Sat, 7 Nov 2026 01:17:56 +0200
+Subject: [PATCH] ir3: lower a3xx bit count and bitfield reverse
+
+cbits.b and bfrev.b write nothing on A306.
+
+Generated-by: LLM
+Signed-off-by: Dmitry Baryshkov <dmitry.baryshkov@oss.qualcomm.com>
+Part-of: <https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests/47595>
+(cherry picked from commit 226cae9286b53e3fb70d509238674f475566e934)
+---
+ docs/features.txt                | 2 +-
+ src/freedreno/ir3/ir3_compiler.c | 6 ++++++
+ 2 files changed, 7 insertions(+), 1 deletion(-)
+
+diff --git a/docs/features.txt b/docs/features.txt
+index 30e1114..3de31f3 100644
+--- a/docs/features.txt
++++ b/docs/features.txt
+@@ -261,7 +261,7 @@ GLES3.1, GLSL ES 3.1 -- all DONE: freedreno/a5xx+, nvc0, r600, radeonsi, virgl,
+   GL_ARB_texture_storage_multisample                    DONE (all drivers that support GL_ARB_texture_multisample)
+   GL_ARB_vertex_attrib_binding                          DONE (all drivers)
+   GS5 Enhanced textureGather                            DONE (freedreno, crocus/gen7+)
+-  GS5 Packing/bitfield/conversion functions             DONE (freedreno/a5xx+, crocus/gen6+)
++  GS5 Packing/bitfield/conversion functions             DONE (freedreno/a3xx, freedreno/a5xx+, crocus/gen6+)
+   GL_EXT_shader_integer_mix                             DONE (all drivers that support GLSL)
+ 
+   Additional functionality not covered above:
+diff --git a/src/freedreno/ir3/ir3_compiler.c b/src/freedreno/ir3/ir3_compiler.c
+index 57004c6..ce572f5 100644
+--- a/src/freedreno/ir3/ir3_compiler.c
++++ b/src/freedreno/ir3/ir3_compiler.c
+@@ -386,6 +386,12 @@ ir3_compiler_create(struct fd_device *dev, const struct fd_dev_id *dev_id,
+    /* MGEN.B doesn't seem to produce useful results on FD307 */
+    compiler->nir_options.has_bfm = compiler->gen >= 4;
+ 
++   /* cbits.b and bfrev.b do not write their result on a306. */
++   if (compiler->gen == 3) {
++      compiler->nir_options.lower_bit_count = true;
++      compiler->nir_options.lower_bitfield_reverse = true;
++   }
++
+    if (compiler->gen >= 6) {
+       compiler->nir_options.force_indirect_unrolling = nir_var_all,
+       compiler->nir_options.lower_device_index_to_zero = true;

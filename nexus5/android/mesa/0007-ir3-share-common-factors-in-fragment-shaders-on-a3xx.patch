@@ -1,0 +1,120 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: lmsql <370903475+lmsql@users.noreply.github.com>
+Date: Wed, 30 Dec 2026 13:16:26 +0000
+Subject: [PATCH] ir3: share common factors in fragment shaders on a3xx
+
+nir_opt_reassociate was not used by ir3. Share common factors, compute once
+what several branches share, and repeat, as each round exposes the next common
+factor. Only fragment shaders, so positions stay the same in every program.
+
+A shader that runs through more than about 512 instructions is slower per
+instruction on the Adreno 330. The ALU 2 test of GFXBench gives about 60 % more
+pictures per second at 320 MHz and 50 % more at 450 MHz.
+---
+ src/compiler/nir/nir.h                 |  3 +++
+ src/compiler/nir/nir_opt_reassociate.c |  7 ++++---
+ src/freedreno/ir3/ir3_nir.c            | 24 +++++++++++++++++++++++-
+ src/freedreno/ir3/ir3_nir.h            |  2 ++
+ 4 files changed, 32 insertions(+), 4 deletions(-)
+
+diff --git a/src/compiler/nir/nir.h b/src/compiler/nir/nir.h
+index 5a908de..f9b34f9 100644
+--- a/src/compiler/nir/nir.h
++++ b/src/compiler/nir/nir.h
+@@ -7218,6 +7218,9 @@ typedef enum {
+    /* Enable the global CSE heuristic */
+    nir_reassociate_cse_heuristic = (1 << 0),
+ 
++   /* Apply the CSE heuristic to long chains that span blocks too. */
++   nir_reassociate_long_cross_block = (1 << 7),
++
+    /* Indicate the backend can accelerate scalar (i.e. non-divergent) math. If
+     * set, we try to reassociate expressions like ((div + con) + con) to be
+     * (div + (con + con)) to save a vector ALU operation. We're fairly
+diff --git a/src/compiler/nir/nir_opt_reassociate.c b/src/compiler/nir/nir_opt_reassociate.c
+index b3ce295..45d276a 100644
+--- a/src/compiler/nir/nir_opt_reassociate.c
++++ b/src/compiler/nir/nir_opt_reassociate.c
+@@ -285,7 +285,7 @@ record_pairs(struct chain *c, struct hash_table *pair_freq)
+  */
+ static void
+ find_chains(nir_function_impl *impl, struct hash_table *pair_freq,
+-            struct util_dynarray *chains)
++            struct util_dynarray *chains, bool long_cross_block)
+ {
+    nir_foreach_block_reverse(block, impl) {
+       nir_foreach_instr_reverse(instr, block) {
+@@ -345,7 +345,7 @@ find_chains(nir_function_impl *impl, struct hash_table *pair_freq,
+           * rather than cross-block chains. This trades off instruction count
+           * and register pressure, and probably needs to be tuned.
+           */
+-         c.do_global_cse &= c.length <= (local ? 8 : 3);
++         c.do_global_cse &= c.length <= (local || long_cross_block ? 8 : 3);
+ 
+          /* The heuristic targeting global CSE can interfere with preamble
+           * forming, where sort-by-rank excels. For chains where all sources
+@@ -532,7 +532,8 @@ nir_opt_reassociate(nir_shader *nir, nir_reassociate_options opts)
+       util_dynarray_clear(&chains);
+ 
+       /* Step 1: find all chains in the function */
+-      find_chains(impl, pair_freq, &chains);
++      find_chains(impl, pair_freq, &chains,
++                  opts & nir_reassociate_long_cross_block);
+ 
+       /* Step 2: reassociate all chains */
+       util_dynarray_foreach(&chains, struct chain, chain) {
+diff --git a/src/freedreno/ir3/ir3_nir.c b/src/freedreno/ir3/ir3_nir.c
+index b98502c..b452489 100644
+--- a/src/freedreno/ir3/ir3_nir.c
++++ b/src/freedreno/ir3/ir3_nir.c
+@@ -336,7 +336,7 @@ ir3_optimize_loop(struct ir3_compiler *compiler,
+       else if (gcm == 2)
+          progress |= OPT(s, nir_opt_gcm, false);
+       nir_opt_peephole_select_options peephole_select_options = {
+-         .limit = 16,
++         .limit = options->keep_ifs ? 0 : 16,
+          .indirect_load_ok = true,
+          .expensive_alu_ok = true,
+       };
+@@ -1689,6 +1689,28 @@ ir3_nir_lower_variant(struct ir3_shader_variant *so,
+    if (OPT(s, ir3_nir_fixup_load_const_ir3))
+       ir3_optimize_loop(so->compiler, &optimize_options, s);
+ 
++   /* Share common factors, e.g. color * (light * attenuation), and compute what
++    * several branches share once, before them; each round exposes the next
++    * common factor.  A shader that runs through more than 512 instructions is
++    * slower per instruction on a3xx.  Only fragment shaders, so positions
++    * stay the same in every program.
++    */
++   if (so->compiler->gen == 3 && s->info.stage == MESA_SHADER_FRAGMENT) {
++      OPT(s, nir_opt_reassociate_loop, nir_reassociate_cse_heuristic);
++      ir3_optimize_loop(so->compiler, &optimize_options, s);
++      /* The bodies are cheaper now, but must not turn into straight code */
++      optimize_options.keep_ifs = true;
++      for (int i = 0; i < 5; i++) {
++         bool progress = OPT(s, nir_opt_gcm, true);
++         progress |= OPT(s, nir_opt_reassociate_loop,
++                         nir_reassociate_cse_heuristic | nir_reassociate_long_cross_block);
++         if (!progress)
++            break;
++         ir3_optimize_loop(so->compiler, &optimize_options, s);
++      }
++      optimize_options.keep_ifs = false;
++   }
++
+    /* Do late algebraic optimization to turn add(a, neg(b)) back into
+     * subs, then the mandatory cleanup after algebraic.  Note that it may
+     * produce fnegs, and if so then we need to keep running to squash
+diff --git a/src/freedreno/ir3/ir3_nir.h b/src/freedreno/ir3/ir3_nir.h
+index 4e9cff9..90973b0 100644
+--- a/src/freedreno/ir3/ir3_nir.h
++++ b/src/freedreno/ir3/ir3_nir.h
+@@ -66,6 +66,8 @@ bool ir3_nir_opt_triops_bitwise(nir_shader *nir);
+ 
+ struct ir3_optimize_options {
+    nir_opt_uub_options opt_uub_options;
++   /* don't turn any (more) ifs into straight code */
++   bool keep_ifs;
+ };
+ bool ir3_optimize_loop(struct ir3_compiler *compiler,
+                        struct ir3_optimize_options *options, nir_shader *s);

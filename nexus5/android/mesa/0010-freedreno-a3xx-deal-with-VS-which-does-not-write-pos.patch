@@ -1,0 +1,45 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Emma Anholt <anholt@igalia.com>
+Date: Tue, 13 Oct 2026 22:37:45 -0700
+Subject: [PATCH] freedreno/a3xx: deal with VS which does not write position.
+
+This is a copy and paste of 1f2bc64f3187 ("freedreno/a4xx: deal with VS
+which do not write position")
+
+Part-of: <https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests/45743>
+(cherry picked from commit 3d167c082424b24a3ccd9f052e82118bdd05ee27)
+---
+ src/freedreno/ci/freedreno-a306-fails.txt        | 1 -
+ src/gallium/drivers/freedreno/a3xx/fd3_program.c | 7 +++++++
+ 2 files changed, 7 insertions(+), 1 deletion(-)
+
+diff --git a/src/freedreno/ci/freedreno-a306-fails.txt b/src/freedreno/ci/freedreno-a306-fails.txt
+index 04a90f1..39aab5b 100644
+--- a/src/freedreno/ci/freedreno-a306-fails.txt
++++ b/src/freedreno/ci/freedreno-a306-fails.txt
+@@ -375,7 +375,6 @@ spec@glsl-1.40@execution@texturesize@fs-texturesize-usamplerbuffer,Fail
+ spec@glsl-1.40@execution@texturesize@vs-texturesize-isamplerbuffer,Fail
+ spec@glsl-1.40@execution@texturesize@vs-texturesize-samplerbuffer,Fail
+ spec@glsl-1.40@execution@texturesize@vs-texturesize-usamplerbuffer,Fail
+-spec@glsl-1.40@execution@tf-no-position,Fail
+ spec@glsl-es-3.00@execution@varying-struct-centroid_gles3,Fail
+ spec@khr_texture_compression_astc@miptree-gl srgb-fp,Fail
+ spec@khr_texture_compression_astc@miptree-gl srgb-fp@sRGB decode full precision,Fail
+diff --git a/src/gallium/drivers/freedreno/a3xx/fd3_program.c b/src/gallium/drivers/freedreno/a3xx/fd3_program.c
+index 54b2111..33e72a3 100644
+--- a/src/gallium/drivers/freedreno/a3xx/fd3_program.c
++++ b/src/gallium/drivers/freedreno/a3xx/fd3_program.c
+@@ -138,6 +138,13 @@ fd3_program_emit(struct fd_ringbuffer *ring, struct fd3_emit *emit, int nr,
+    constmode = ((vp->constlen + fp->constlen) > 256) ? 1 : 0;
+ 
+    pos_regid = ir3_find_output_regid(vp, VARYING_SLOT_POS);
++   if (pos_regid == regid(63, 0)) {
++      /* hw dislikes when there is no position output, which can
++       * happen for transform-feedback vertex shaders.  Just tell
++       * the hw to use r0.x, with whatever random value is there:
++       */
++      pos_regid = regid(0, 0);
++   }
+    posz_regid = ir3_find_output_regid(fp, FRAG_RESULT_DEPTH);
+    psize_regid = ir3_find_output_regid(vp, VARYING_SLOT_PSIZ);
+    if (fp->color0_mrt) {

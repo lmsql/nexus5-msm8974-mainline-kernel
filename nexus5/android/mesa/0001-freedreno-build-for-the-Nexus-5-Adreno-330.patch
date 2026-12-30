@@ -1,0 +1,253 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: lmsql <370903475+lmsql@users.noreply.github.com>
+Date: Sun, 27 Dec 2026 20:00:00 +0000
+Subject: [PATCH 1/6] freedreno: build for the Nexus 5 (Adreno 330)
+
+Leave out a6xx, take the buffer layout from the handle of our gralloc, and
+draw without the visibility stream while transform feedback is written.
+---
+ src/gallium/drivers/freedreno/a3xx/fd3_draw.c |  3 +
+ src/gallium/drivers/freedreno/a3xx/fd3_gmem.c |  8 ++
+ .../drivers/freedreno/freedreno_batch.h       |  1 +
+ .../drivers/freedreno/freedreno_screen.c      |  3 +-
+ src/gallium/drivers/freedreno/meson.build     | 38 +--------
+ src/util/u_gralloc/u_gralloc_libdrm.c         | 83 +++++++++++--------
+ 6 files changed, 62 insertions(+), 74 deletions(-)
+
+diff --git a/src/gallium/drivers/freedreno/a3xx/fd3_draw.c b/src/gallium/drivers/freedreno/a3xx/fd3_draw.c
+index c581ba4..d561151 100644
+--- a/src/gallium/drivers/freedreno/a3xx/fd3_draw.c
++++ b/src/gallium/drivers/freedreno/a3xx/fd3_draw.c
+@@ -125,6 +125,9 @@ fd3_draw_vbo(struct fd_context *ctx, const struct pipe_draw_info *info,
+ 
+    ir3_update_max_tf_vtx(ctx, vp);
+ 
++   if ((ctx->streamout.num_targets > 0) && (vp->stream_output.num_outputs > 0))
++      ctx->batch->streamout = true;
++
+    /* do regular pass first: */
+ 
+    if (unlikely(ctx->stats_users > 0)) {
+diff --git a/src/gallium/drivers/freedreno/a3xx/fd3_gmem.c b/src/gallium/drivers/freedreno/a3xx/fd3_gmem.c
+index 8955837..d1c31d4 100644
+--- a/src/gallium/drivers/freedreno/a3xx/fd3_gmem.c
++++ b/src/gallium/drivers/freedreno/a3xx/fd3_gmem.c
+@@ -148,6 +148,14 @@ use_hw_binning(struct fd_batch *batch)
+    if ((gmem->maxpw > 15) || (gmem->maxph > 15))
+       return false;
+ 
++   /* Transform feedback is written by the vertex shader of the rendering
++    * pass (the binning variant has no stream-out instructions).  With the
++    * visibility stream, vertices of primitives which are in no bin are never
++    * shaded, so their outputs would be missing from the buffer.
++    */
++   if (batch->streamout)
++      return false;
++
+    return fd_binning_enabled && ((gmem->nbins_x * gmem->nbins_y) > 2);
+ }
+ 
+diff --git a/src/gallium/drivers/freedreno/freedreno_batch.h b/src/gallium/drivers/freedreno/freedreno_batch.h
+index d2caec5..0e7e900 100644
+--- a/src/gallium/drivers/freedreno/freedreno_batch.h
++++ b/src/gallium/drivers/freedreno/freedreno_batch.h
+@@ -114,6 +114,7 @@ struct fd_batch {
+    bool needs_flush : 1;
+    bool flushed : 1;
+    bool tessellation : 1; /* tessellation used in batch */
++   bool streamout : 1;    /* a3xx: transform feedback used in batch */
+ 
+    /* Keep track if WAIT_FOR_IDLE is needed for registers we need
+     * to update via RMW:
+diff --git a/src/gallium/drivers/freedreno/freedreno_screen.c b/src/gallium/drivers/freedreno/freedreno_screen.c
+index 0b84cfa..bb7803e 100644
+--- a/src/gallium/drivers/freedreno/freedreno_screen.c
++++ b/src/gallium/drivers/freedreno/freedreno_screen.c
+@@ -1102,7 +1102,8 @@ fd_screen_create(int fd,
+    case 6:
+    case 7:
+    case 8:
+-      fd6_screen_init(pscreen);
++      mesa_loge("a6xx+ is not built in"); /* 32-bit build */
++      goto fail;
+       break;
+    default:
+       mesa_loge("unsupported GPU generation: a%uxx", screen->gen);
+diff --git a/src/gallium/drivers/freedreno/meson.build b/src/gallium/drivers/freedreno/meson.build
+index b04379b..f12682f 100644
+--- a/src/gallium/drivers/freedreno/meson.build
++++ b/src/gallium/drivers/freedreno/meson.build
+@@ -160,42 +160,6 @@ files_libfreedreno = files(
+   'a5xx/fd5_texture.h',
+   'a5xx/fd5_zsa.c',
+   'a5xx/fd5_zsa.h',
+-  'a6xx/fd6_barrier.cc',
+-  'a6xx/fd6_barrier.h',
+-  'a6xx/fd6_blend.cc',
+-  'a6xx/fd6_blend.h',
+-  'a6xx/fd6_blitter.cc',
+-  'a6xx/fd6_blitter.h',
+-  'a6xx/fd6_compute.cc',
+-  'a6xx/fd6_compute.h',
+-  'a6xx/fd6_const.cc',
+-  'a6xx/fd6_const.h',
+-  'a6xx/fd6_context.cc',
+-  'a6xx/fd6_context.h',
+-  'a6xx/fd6_draw.cc',
+-  'a6xx/fd6_draw.h',
+-  'a6xx/fd6_emit.cc',
+-  'a6xx/fd6_emit.h',
+-  'a6xx/fd6_gmem.cc',
+-  'a6xx/fd6_gmem.h',
+-  'a6xx/fd6_image.cc',
+-  'a6xx/fd6_image.h',
+-  'a6xx/fd6_program.cc',
+-  'a6xx/fd6_program.h',
+-  'a6xx/fd6_query.cc',
+-  'a6xx/fd6_query.h',
+-  'a6xx/fd6_rasterizer.cc',
+-  'a6xx/fd6_rasterizer.h',
+-  'a6xx/fd6_resource.cc',
+-  'a6xx/fd6_resource.h',
+-  'a6xx/fd6_screen.cc',
+-  'a6xx/fd6_screen.h',
+-  'a6xx/fd6_texture.cc',
+-  'a6xx/fd6_texture.h',
+-  'a6xx/fd6_vsc.cc',
+-  'a6xx/fd6_vsc.h',
+-  'a6xx/fd6_zsa.cc',
+-  'a6xx/fd6_zsa.h',
+   'ir3/ir3_cache.c',
+   'ir3/ir3_cache.h',
+   'ir3/ir3_const.h',
+@@ -231,7 +195,7 @@ freedreno_c_args += cc.get_supported_arguments([
+   '-Wno-packed-bitfield-compat',
+ ])
+ 
+-freedreno_cpp_args = []
++freedreno_cpp_args = ['-Wno-c++11-narrowing']
+ freedreno_cpp_args += cpp.get_supported_arguments([
+   '-DFD_BO_NO_HARDPIN=1',
+   '-fno-exceptions',
+diff --git a/src/util/u_gralloc/u_gralloc_libdrm.c b/src/util/u_gralloc/u_gralloc_libdrm.c
+index 01c3c17..6ad6081 100644
+--- a/src/util/u_gralloc/u_gralloc_libdrm.c
++++ b/src/util/u_gralloc/u_gralloc_libdrm.c
+@@ -13,6 +13,7 @@
+ #include <string.h>
+ #include <hardware/gralloc.h>
+ 
++#include "drm-uapi/drm_fourcc.h"
+ #include "util/log.h"
+ #include "util/u_memory.h"
+ 
+@@ -30,29 +31,59 @@ struct libdrm_gralloc {
+    struct u_gralloc *fallback_gralloc;
+ };
+ 
+-static const char gbm_gralloc_module_name[] = "GBM Memory Allocator";
+-
+ static int
+ get_buffer_info(struct u_gralloc *gralloc,
+                 struct u_gralloc_buffer_handle *hnd,
+                 struct u_gralloc_buffer_basic_info *out)
+ {
+-   struct libdrm_gralloc *gr = (struct libdrm_gralloc *)gralloc;
++   /* n5: everything needed is in the handle */
+    struct gralloc_handle_t *handle = (struct gralloc_handle_t *)hnd->handle;
+-   assert(handle->base.numFds == GRALLOC_HANDLE_NUM_FDS);
+-   assert(handle->base.numInts == GRALLOC_HANDLE_NUM_INTS);
+-   assert(handle->magic == GRALLOC_HANDLE_MAGIC);
+-
+-   if (handle->version != GRALLOC_HANDLE_VERSION)
+-      mesa_loge("Unexpected gralloc handle version %d", handle->version);
+-
+-   assert(handle->version == GRALLOC_HANDLE_VERSION);
+-
+-   /* Query basic information using fallback gralloc */
+-   u_gralloc_get_buffer_basic_info(gr->fallback_gralloc, hnd, out);
+-
+-   /* Fill the known data using libdrm gralloc handle */
++   int fourcc;
++
++   if (handle->base.numFds != GRALLOC_HANDLE_NUM_FDS ||
++       handle->base.numInts != GRALLOC_HANDLE_NUM_INTS ||
++       handle->magic != GRALLOC_HANDLE_MAGIC ||
++       handle->version != GRALLOC_HANDLE_VERSION) {
++      mesa_loge("Not an n5 gralloc handle");
++      return -EINVAL;
++   }
++   /* n5: pictures of the video core are NV12 (n5Nv12 in n5gfx.h) */
++   if (handle->format == HAL_PIXEL_FORMAT_YCbCr_420_888 && (handle->usage & 0x410000)) {
++      out->drm_fourcc = DRM_FORMAT_NV12;
++      out->modifier = handle->modifier;
++      out->num_planes = 2;
++      out->fds[0] = out->fds[1] = handle->prime_fd;
++      out->strides[0] = out->strides[1] = handle->stride;
++      out->offsets[0] = 0;
++      out->offsets[1] = handle->stride * ((handle->height + 31) & ~31u);
++      return 0;
++   }
++   /* n5: YV12, and YCBCR_420_888 in the same layout (n5gfx.h) */
++   if (handle->format == HAL_PIXEL_FORMAT_YV12 ||
++       handle->format == HAL_PIXEL_FORMAT_YCbCr_420_888) {
++      out->drm_fourcc = DRM_FORMAT_YVU420;
++      out->modifier = handle->modifier;
++      out->num_planes = 3;
++      for (int i = 0; i < 3; i++)
++         out->fds[i] = handle->prime_fd;
++      out->strides[0] = handle->stride;
++      out->strides[1] = out->strides[2] = handle->stride / 2;
++      out->offsets[0] = 0;
++      out->offsets[1] = handle->stride * handle->height;
++      out->offsets[2] = out->offsets[1] + out->strides[1] * ((handle->height + 1) / 2);
++      return 0;
++   }
++   if (is_hal_format_yuv(handle->format))
++      return -EINVAL;
++   fourcc = get_fourcc_from_hal_format(handle->format);
++   if (fourcc == -1)
++      return -EINVAL;
++
++   out->drm_fourcc = fourcc;
+    out->modifier = handle->modifier;
++   out->num_planes = 1;
++   out->fds[0] = handle->prime_fd;
++   out->offsets[0] = 0;
+    out->strides[0] = handle->stride;
+ 
+    return 0;
+@@ -77,30 +108,10 @@ struct u_gralloc *
+ u_gralloc_libdrm_create()
+ {
+    struct libdrm_gralloc *gr = CALLOC_STRUCT(libdrm_gralloc);
+-   int err = 0;
+-
+-   err = hw_get_module(GRALLOC_HARDWARE_MODULE_ID,
+-                       (const hw_module_t **)&gr->gralloc_module);
+-
+-   if (err)
+-      goto fail;
+-
+-   if (strcmp(gr->gralloc_module->common.name, gbm_gralloc_module_name) != 0)
+-      goto fail;
+ 
+    gr->base.ops.get_buffer_basic_info = get_buffer_info;
+    gr->base.ops.destroy = destroy;
+ 
+-   mesa_logw("Using gralloc header from libdrm/android/gralloc_handle.h. "
+-             " This is not recommended for new distributions. "
+-             " Initializing a fallback gralloc as a helper:");
+-
+-   gr->fallback_gralloc = u_gralloc_fallback_create();
+-
+    return &gr->base;
+ 
+-fail:
+-   destroy(&gr->base);
+-
+-   return NULL;
+ }
+-- 
+2.43.0
+

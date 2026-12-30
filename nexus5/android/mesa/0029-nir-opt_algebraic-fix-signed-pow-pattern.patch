@@ -1,0 +1,34 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Georg Lehmann <dadschoorse@gmail.com>
+Date: Thu, 3 Dec 2026 16:24:07 +0100
+Subject: [PATCH] nir/opt_algebraic: fix signed pow pattern
+
+Cc: mesa-stable
+Reviewed-by: Ian Romanick <ian.d.romanick@intel.com>
+Reviewed-by: Emma Anholt <emma@anholt.net>
+Part-of: <https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests/47052>
+(cherry picked from commit 446fe223515ac6bf1370962a4ef3b9d41a42f63b)
+---
+ src/compiler/nir/nir_opt_algebraic.py | 4 ++--
+ 1 file changed, 2 insertions(+), 2 deletions(-)
+
+diff --git a/src/compiler/nir/nir_opt_algebraic.py b/src/compiler/nir/nir_opt_algebraic.py
+index d828796..adbfb4b 100644
+--- a/src/compiler/nir/nir_opt_algebraic.py
++++ b/src/compiler/nir/nir_opt_algebraic.py
+@@ -1243,13 +1243,13 @@ for s in [16, 32, 64]:
+        # copysign piece because we would require extra instructions to handle
+        # the various floating point special cases. Specializing to the pow
+        # sequence lets us collapse all the sign fixup code.
+-       (('fmul', ('fexp2', ('fmul', ('flog2', ('fabs', a)), b)),
++       (('fmul(nnan)', ('fexp2', ('fmul', ('flog2', ('fabs', a)), b)),
+          ('i2f', ('iadd',           ('b2i', ('flt', 0.0, a)),
+                           ('ineg', ('b2i', ('flt', a, 0.0)))))),
+ 
+         ('bcsel', ('flt', a, 0.0),
+          ('fneg', ('fexp2', ('fmul', ('flog2', ('fabs', a)), b))),
+-                  ('fexp2', ('fmul', ('flog2', ('fabs', a)), b))), 'true', TestStatus.XFAIL), # XFAIL is that a=0.0, b=-1.0 ends up producing inf instead of NaN (thanks to eliding an fmul(inf, 0.0))
++                  ('fexp2', ('fmul', ('flog2', ('fabs', a)), b)))),
+ 
+        # The C spec says, "If the value of the integral part cannot be represented
+        # by the integer type, the behavior is undefined."  "Undefined" can mean

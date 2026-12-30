@@ -1,0 +1,61 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: hamb3r <hamber@bk.ru>
+Date: Tue, 15 Dec 2026 22:23:25 +0300
+Subject: [PATCH] gallium/u_vbuf: preserve 4-byte alignment for interleaved
+ user buffer uploads
+
+When the first attribute in an interleaved user buffer starts at an
+unaligned offset (e.g. a 1-byte attribute at offset 1 alongside a 4-byte
+attribute at offset 4), subtracting start from the 4-byte-aligned upload
+offset misaligns real_vb->buffer_offset for the wider attributes.
+
+Pad the allocation by start & 3 bytes so real_vb->buffer_offset remains
+4-byte aligned.
+
+Assisted-by: LLM
+Signed-off-by: hamb3r <hamber@bk.ru>
+Reviewed-by: Jesse Natalie <jenatali@microsoft.com>
+Part-of: <https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests/46811>
+(cherry picked from commit becbf59b0b10baef43ff16ce0e86007a92d5373b)
+---
+ src/gallium/auxiliary/util/u_vbuf.c | 23 ++++++++++++++++-------
+ 1 file changed, 16 insertions(+), 7 deletions(-)
+
+diff --git a/src/gallium/auxiliary/util/u_vbuf.c b/src/gallium/auxiliary/util/u_vbuf.c
+index 982325e..6829bd7 100644
+--- a/src/gallium/auxiliary/util/u_vbuf.c
++++ b/src/gallium/auxiliary/util/u_vbuf.c
+@@ -1294,17 +1294,26 @@ u_vbuf_upload_buffers(struct u_vbuf *mgr,
+       ptr = (const uint8_t *)mgr->vertex_buffer[i].buffer.user +
+             mgr->vertex_buffer[i].buffer_offset;
+ 
++      /* Preserve 4-byte alignment of buffer_offset when the first attribute in
++       * an interleaved buffer has a smaller alignment (e.g. 1-byte at offset 1)
++       * alongside 2-byte or 4-byte aligned attributes.
++       */
++      unsigned align_offset = start & 3;
++      void *map = NULL;
+       real_vb->buffer.resource = NULL;
+-      u_upload_data(mgr->pipe->stream_uploader,
+-                    mgr->has_signed_vb_offset ? 0 : start,
+-                    end - start, 4,
+-                    ptr + start, &real_vb->buffer_offset,
+-                    &real_vb->buffer.resource, &releasebuf);
++      u_upload_alloc(mgr->pipe->stream_uploader,
++                     mgr->has_signed_vb_offset ? 0 : start - align_offset,
++                     end - start + align_offset, 4,
++                     &real_vb->buffer_offset, &real_vb->buffer.resource,
++                     &releasebuf, &map);
+       if (!u_vbuf_add_releasebuf(mgr->pipe, releasebufs, releasebuf) ||
+-          !real_vb->buffer.resource)
++          !real_vb->buffer.resource || !map)
+          return PIPE_ERROR_OUT_OF_MEMORY;
+ 
+-      real_vb->buffer_offset -= start;
++      assert(map != PIPE_TRANSFER_CLIENT_POINTER);
++      memcpy((uint8_t *)map + align_offset, ptr + start, end - start);
++
++      real_vb->buffer_offset -= start - align_offset;
+    }
+ 
+    return PIPE_OK;

@@ -1,0 +1,49 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: lmsql <370903475+lmsql@users.noreply.github.com>
+Date: Thu, 24 Dec 2026 21:32:46 +0000
+Subject: [PATCH 2/6] hammerhead: softisp: keep the last sensor values when the
+ list comes without them
+
+---
+ src/ipa/softisp/softisp.cpp | 18 ++++++++++++++++--
+ 1 file changed, 16 insertions(+), 2 deletions(-)
+
+diff --git a/src/ipa/softisp/softisp.cpp b/src/ipa/softisp/softisp.cpp
+index 5639619..45495fd 100644
+--- a/src/ipa/softisp/softisp.cpp
++++ b/src/ipa/softisp/softisp.cpp
+@@ -82,6 +82,8 @@ private:
+ 
+ 	/* Local parameter storage */
+ 	struct IPAContext context_;
++	uint32_t lastExposure_ = 1000;
++	double lastGain_ = 1.0;
+ };
+ 
+ IPASoftIsp::~IPASoftIsp()
+@@ -246,8 +248,20 @@ void IPASoftIsp::processStats(const uint32_t frame,
+ {
+ 	IPAFrameContext &frameContext = context_.frameContexts.get(frame);
+ 
+-	std::tie(frameContext.sensor.exposure, frameContext.sensor.gain) =
+-		agc::extractControls(sensorControls, context_.camHelper.get());
++	/*
++	 * hammerhead: right after a start the list can come without values (seen once: the
++	 * assertion in ControlValue::get() ended the camera program). Then the last values stay.
++	 */
++	if (sensorControls.contains(V4L2_CID_EXPOSURE) && sensorControls.contains(V4L2_CID_ANALOGUE_GAIN) &&
++	    sensorControls.get(V4L2_CID_EXPOSURE).type() == ControlTypeInteger32 &&
++	    sensorControls.get(V4L2_CID_ANALOGUE_GAIN).type() == ControlTypeInteger32) {
++		std::tie(lastExposure_, lastGain_) =
++			agc::extractControls(sensorControls, context_.camHelper.get());
++	} else {
++		LOG(IPASoftIsp, Warning) << "frame " << frame << ": no sensor values, the last ones stay";
++	}
++	frameContext.sensor.exposure = lastExposure_;
++	frameContext.sensor.gain = lastGain_;
+ 
+ 	ControlList metadata(controls::controls);
+ 	for (const auto &algo : algorithms())
+-- 
+2.43.0
+

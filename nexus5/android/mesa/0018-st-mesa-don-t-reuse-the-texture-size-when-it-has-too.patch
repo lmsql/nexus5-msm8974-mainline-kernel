@@ -1,0 +1,51 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Timothy Arceri <tarceri@itsqueeze.com>
+Date: Fri, 27 Nov 2026 14:17:56 +1100
+Subject: [PATCH] st/mesa: don't reuse the texture size when it has too few
+ levels
+
+st_finalize_texture() keeps the size of the existing pipe texture if the
+base level image fits it. It checks this by shrinking the pipe texture's
+size down to the base level and comparing it with the image's size.
+
+That check is wrong when the pipe texture has fewer levels than the base
+level. For example, a 1x1 image at level 1 gets a 1x1 pipe texture of its
+own with a single level, and that becomes the texture's pipe texture.
+Shrinking 1x1 to level 1 still gives 1x1, so the check passes and a 1x1
+pipe texture with two levels is created. That isn't a valid texture, a
+1x1 texture only has one level.
+
+radeonsi asserts in addrlib when creating it, and llvmpipe renders to and
+reads from the wrong level when the base level is attached to a
+framebuffer.
+
+Only reuse the size if the pipe texture already has the base level.
+
+Fixes: bd5c41fe5fd ("st/mesa: directly compute level=0 texture size in st_finalize_texture")
+Generated-by: LLM
+Part-of: <https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests/46902>
+(cherry picked from commit f009868e1375d068bae1c98ea1d36a6587c188fa)
+---
+ src/mesa/state_tracker/st_cb_texture.c | 7 +++++++
+ 1 file changed, 7 insertions(+)
+
+diff --git a/src/mesa/state_tracker/st_cb_texture.c b/src/mesa/state_tracker/st_cb_texture.c
+index 3252fe5..4463e19 100644
+--- a/src/mesa/state_tracker/st_cb_texture.c
++++ b/src/mesa/state_tracker/st_cb_texture.c
+@@ -3262,8 +3262,15 @@ st_finalize_texture(struct gl_context *ctx,
+ 
+       /* If we previously allocated a pipe texture and its sizes are
+        * compatible, use them.
++       *
++       * The pipe texture must already have a level at the base level's
++       * index. A 1x1 base level image that got storage of its own sits at
++       * level 0 of a one-level pipe texture, and shrinking 1x1 still gives
++       * 1x1, so the size check would pass and we'd create a 1x1 texture
++       * with two levels, which isn't possible.
+        */
+       if (tObj->pt &&
++          tObj->pt->last_level >= firstImage->Level &&
+           u_minify(tObj->pt->width0, firstImage->Level) == width &&
+           u_minify(tObj->pt->height0, firstImage->Level) == height &&
+           u_minify(tObj->pt->depth0, firstImage->Level) == depth) {

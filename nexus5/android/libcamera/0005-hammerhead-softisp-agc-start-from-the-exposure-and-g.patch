@@ -1,0 +1,94 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: lmsql <370903475+lmsql@users.noreply.github.com>
+Date: Sun, 27 Dec 2026 00:09:57 +0000
+Subject: [PATCH 5/6] hammerhead: softisp: agc: start from the exposure and
+ gain of the last session
+
+---
+ src/ipa/softisp/algorithms/agc.cpp | 27 ++++++++++++++++++++++++++-
+ src/ipa/softisp/algorithms/agc.h   |  6 ++++++
+ 2 files changed, 32 insertions(+), 1 deletion(-)
+
+diff --git a/src/ipa/softisp/algorithms/agc.cpp b/src/ipa/softisp/algorithms/agc.cpp
+index 4ea1cea..3549a18 100644
+--- a/src/ipa/softisp/algorithms/agc.cpp
++++ b/src/ipa/softisp/algorithms/agc.cpp
+@@ -58,11 +58,22 @@ int Agc::init(IPAContext &context, const ValueNode &tuningData)
+ 
+ int Agc::configure(IPAContext &context, [[maybe_unused]] const IPAConfigInfo &configInfo)
+ {
+-	return agc_.configure(context.configuration.agc, context.activeState.agc, {
++	int ret = agc_.configure(context.configuration.agc, context.activeState.agc, {
+ 		.sensorInfo = context.sensorInfo,
+ 		.sensorControls = context.sensorControls,
+ 		.ctrlMap = context.ctrlMap,
+ 	});
++
++	/* hammerhead: start where the last session ended, unless that is long ago */
++	if (!ret && lastExposure_ &&
++	    std::chrono::steady_clock::now() - lastTime_ < std::chrono::minutes(5)) {
++		const auto &session = context.configuration.agc;
++		auto &automatic = context.activeState.agc.automatic;
++		automatic.exposure = std::max<uint32_t>(lastExposure_, session.minExposure);
++		automatic.gain = std::clamp<double>(lastGain_, session.minAnalogueGain, session.maxAnalogueGain);
++	}
++
++	return ret;
+ }
+ 
+ void Agc::queueRequest(IPAContext &context, [[maybe_unused]] const uint32_t frame,
+@@ -75,6 +86,14 @@ void Agc::prepare(IPAContext &context, [[maybe_unused]] const uint32_t frame,
+ 		  IPAFrameContext &frameContext, [[maybe_unused]] DebayerParams *params)
+ {
+ 	agc_.prepare(context.activeState.agc, frameContext.agc);
++
++	/* hammerhead: the values of the last session may be too long for the frame rate of this one */
++	if (frameContext.agc.autoExposureEnabled) {
++		const auto &session = context.configuration.agc;
++		const double lines = frameContext.agc.maxFrameDuration / session.lineDuration - session.sensor.exposureMargin;
++		if (lines > session.minExposure && frameContext.agc.exposure > lines)
++			frameContext.agc.exposure = static_cast<uint32_t>(lines);
++	}
+ }
+ 
+ void Agc::process(IPAContext &context,
+@@ -100,6 +119,12 @@ void Agc::process(IPAContext &context,
+ 			.exposure = frameContext.sensor.exposure,
+ 			.gain = frameContext.sensor.gain,
+ 		}}, metadata);
++
++		if (frameContext.agc.autoExposureEnabled && frameContext.agc.autoGainEnabled) {
++			lastExposure_ = context.activeState.agc.automatic.exposure;
++			lastGain_ = context.activeState.agc.automatic.gain;
++			lastTime_ = std::chrono::steady_clock::now();
++		}
+ 	} else {
+ 		agc_.process(context.configuration.agc, context.activeState.agc, frameContext.agc, {}, metadata);
+ 	}
+diff --git a/src/ipa/softisp/algorithms/agc.h b/src/ipa/softisp/algorithms/agc.h
+index 10484cb..bec5734 100644
+--- a/src/ipa/softisp/algorithms/agc.h
++++ b/src/ipa/softisp/algorithms/agc.h
+@@ -7,6 +7,7 @@
+ 
+ #pragma once
+ 
++#include <chrono>
+ #include <libipa/agc.h>
+ 
+ #include "algorithm.h"
+@@ -34,6 +35,11 @@ public:
+ 		     ControlList &metadata) override;
+ 
+ private:
++	/* hammerhead: what the automatic had last, for the next start */
++	uint32_t lastExposure_ = 0;
++	double lastGain_ = 0;
++	std::chrono::steady_clock::time_point lastTime_;
++
+ 	AgcAlgorithm agc_;
+ };
+ 
+-- 
+2.43.0
+

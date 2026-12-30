@@ -1,0 +1,15 @@
+[binaries]
+c = '@LLVM@/armv7a-linux-androideabi35-clang'
+cpp = '@LLVM@/armv7a-linux-androideabi35-clang++'
+ar = '@LLVM@/llvm-ar'
+strip = '@LLVM@/llvm-strip'
+nm = '@LLVM@/llvm-nm'
+pkg-config = 'false'
+[built-in options]
+c_args = ['-mfpu=neon','-Wno-error']
+cpp_args = ['-mfpu=neon','-Wno-error']
+[host_machine]
+system = 'android'
+cpu_family = 'arm'
+cpu = 'armv7a'
+endian = 'little'
