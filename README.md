@@ -41,7 +41,7 @@ Everything under "Works" ran on a real Nexus 5. We have three.
 - **Phone:** calls, call recording, SMS, LTE data and its data limit, changing the SIM while the phone is on, airplane mode. Tried with one SIM
 - **Sharing LTE:** hotspot and USB tethering
 - **Sound:** speaker, earpiece, both microphones, wired headphones and the headset button, volume keys
-- **Cameras:** photos and video with both, 1080p with the rear one and 720p with the front one, autofocus, image stabiliser, flash and torch, manual exposure, RAW (DNG)
+- **Cameras:** photos and video with both, 1080p with the rear one and 720p with the front one, autofocus, image stabiliser, flash and torch, manual exposure, RAW (DNG), full Camera2 API on the rear camera (hardware level FULL)
 - **Video:** H.264 recording, and H.264, VP8, MPEG-4 and H.263 playback, all in hardware. A 1080p film plays at 30 frames per second. Screen recording
 - **Sensors:** motion, compass, barometer, light, proximity, magnetic cover, and a step counter that runs in the motion chip
 - **GPS:** first fix after 30 and 69 seconds under open sky, without a SIM
@@ -49,7 +49,7 @@ Everything under "Works" ran on a real Nexus 5. We have three.
 - **USB:** charging from a computer or a wall charger, file transfer (MTP and PTP), tethering, MIDI mode, flash drive, mouse
 - **Sleep:** asleep 99 % of the time in a test of 8 minutes, screen off and no cable. Wakes by power key, cover, charger and Wi-Fi
 - **Other:** vibration, notification light
-- **Apps:** Chrome 159, Firefox 162, Brave, VLC, SuperTuxKart (a race at 23 frames per second) and more than 40 others opened
+- **Apps:** everything we threw at it opened: Chrome 159, Firefox 162, Brave, VLC, SuperTuxKart (a race at 23 frames per second) and more than 40 others
 - **Security:** data encryption, SELinux enforcing
 - **Heat:** CPU and GPU slow down from 80 °C
 
@@ -68,6 +68,12 @@ Everything under "Works" ran on a real Nexus 5. We have three.
 
 - The closed chip firmware is from 2016. The April 2025 vendor patch date in Settings is a leftover value
 - Encryption keys are kept by software, not by the secure part of the chip
+
+## Tests
+
+- **Google's CTS for Android 17 (17 r3):** about 140,000 tests, 0.35 % failed, skipped ones not counted. We ran it ourselves over several builds, so it is not a certification
+- **No failures at all:** in the Wi-Fi, Bluetooth, NFC, sensor and vibration tests
+- **Linux kernel tests:** the BPF suite passed completely (1,073 tests). In the Linux Test Project 1,211 passed and 174 did not, some of them because they need parts we leave out on purpose, such as System V IPC
 
 ## Building
 
