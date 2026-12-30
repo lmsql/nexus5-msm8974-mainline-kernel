@@ -555,14 +555,18 @@ static u32 a3xx_get_rptr(struct msm_gpu *gpu, struct msm_ringbuffer *ring)
 	return ring->memptrs->rptr;
 }
 
-/* Memory and OCMEM speed by GPU step, from the bus levels in the stock msm8974-gpu.dtsi; nothing while it is off */
+/*
+ * Memory and OCMEM speed by GPU step; nothing while it is off.  Below 450 MHz
+ * these are the numbers of the stock msm8974-v2.2.dtsi.  Stock has two bus
+ * levels for each of these clocks and its governor uses the lower one.
+ */
 static struct icc_path *n5_gfx_path, *n5_ocmem_path;
 
 static void n5_vote(unsigned long freq)
 {
 	static u32 last_gfx = ~0, last_ocmem = ~0;
-	u32 gfx = !freq ? 0 : freq > 200000000 ? 6400 : 4000;
-	u32 ocmem = !freq ? 0 : freq > 320000000 ? 7600 : freq > 200000000 ? 4500 : 3000;
+	u32 gfx = !freq ? 0 : freq > 389000000 ? 6400 : freq > 200000000 ? 4656 : 2400;
+	u32 ocmem = !freq ? 0 : freq > 389000000 ? 7600 : freq > 200000000 ? 5120 : 3000;
 
 	if (!n5_gfx_path)
 		return;
