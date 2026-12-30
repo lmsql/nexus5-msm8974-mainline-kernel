@@ -74,7 +74,6 @@ Everything under "Works" ran on a real Nexus 5. We have three.
 
 - **Slimport video output:** not in this release
 - **Widevine:** not included, so do not expect protected video from streaming services to play
-- **OpenGL ES 3.1 and Vulkan:** not available, as on stock
 
 ### Not tested
 
