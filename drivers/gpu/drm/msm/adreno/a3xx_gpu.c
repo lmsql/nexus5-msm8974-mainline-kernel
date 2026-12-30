@@ -693,6 +693,26 @@ fail:
 	return ERR_PTR(ret);
 }
 
+/*
+ * A submit can hold the work of many frames and then takes longer than one
+ * period of the hangcheck timer.  Look at where the CP is, and at what the
+ * vertex fetcher and the rasterizer have counted, as one draw can take long.
+ */
+static bool a3xx_progress(struct msm_gpu *gpu, struct msm_ringbuffer *ring)
+{
+	struct msm_cp_state state = {
+		.ib1_base = gpu_read(gpu, REG_AXXX_CP_IB1_BASE),
+		.ib2_base = gpu_read(gpu, REG_AXXX_CP_IB2_BASE),
+		.ib1_rem = gpu_read(gpu, REG_A3XX_RBBM_PERFCTR_VFD_0_LO),
+		.ib2_rem = gpu_read(gpu, REG_A3XX_RBBM_PERFCTR_RAS_0_LO),
+	};
+	bool progress = memcmp(&state, &ring->last_cp_state, sizeof(state));
+
+	ring->last_cp_state = state;
+
+	return progress;
+}
+
 const struct adreno_gpu_funcs a3xx_gpu_funcs = {
 	.base = {
 		.get_param = adreno_get_param,
@@ -714,6 +734,7 @@ const struct adreno_gpu_funcs a3xx_gpu_funcs = {
 		.gpu_state_put = adreno_gpu_state_put,
 		.create_vm = adreno_create_vm,
 		.get_rptr = a3xx_get_rptr,
+		.progress = a3xx_progress,
 	},
 	.init = a3xx_gpu_init,
 };
