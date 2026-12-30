@@ -71,7 +71,7 @@ Everything under "Works" ran on a real Nexus 5. We have three.
 
 ## Tests
 
-- **Google's CTS for Android 17 (17 r3):** about 140,000 tests, 0.35 % failed, skipped ones not counted. We ran it ourselves over several builds, so it is not a certification
+- **Google's CTS for Android 17 (17 r3):** about 140,000 tests, 0.35 % failed, mostly graphics driver conformance tests, SELinux rule checks and a visual effect the ROM turns off for speed. Skipped tests are not counted. We ran it ourselves over several builds, so it is not a certification
 - **No failures at all:** in the Wi-Fi, Bluetooth, NFC, sensor and vibration tests
 - **Linux kernel tests:** the BPF suite passed completely (1,073 tests). In the Linux Test Project 1,211 passed and 174 did not, some of them because they need parts we leave out on purpose, such as System V IPC
 
