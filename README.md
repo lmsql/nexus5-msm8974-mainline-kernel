@@ -64,6 +64,11 @@ Everything under "Works" ran on a real Nexus 5. We have three.
 - **Slimport video output:** we had no adapter to test it with, so it stays out of this release
 - **Widevine:** a closed Google binary that we have no licence to redistribute, so it is not included. Do not expect protected video from streaming services to play
 
+### Security
+
+- The closed chip firmware is from 2016. The April 2025 vendor patch date in Settings is a leftover value
+- Encryption keys are kept by software, not by the secure part of the chip
+
 ## Building
 
 Tested with clang and LLD 21.1.8 on Ubuntu 26.04. Besides these it needs `make gcc flex bison bc perl python3 libssl-dev libelf-dev xz-utils kmod`.
@@ -145,7 +150,7 @@ Good to know:
 - The zip can be installed again over itself without formatting. Your data stays.
 - Google apps are not included.
 - VoLTE from acroreiser's ROM does not work with our zip.
-- Android's security patch level is December 2026. The vendor level in Settings (April 2025) is a fixed value of ours, not a patch date: the firmware of the chips is as old as the stock ROM.
+- Android's security patch level is December 2026.
 - To go back, install the LineageOS zip again and format data.
 - For a factory reset, use the recovery (Format Data).
 
