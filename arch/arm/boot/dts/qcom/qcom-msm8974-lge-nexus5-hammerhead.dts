@@ -1419,18 +1419,18 @@
 		};
 		gpu-top-thermal {
 			trips {
-				gpu_slow1: gpu-slow { temperature = <70000>; hysteresis = <2000>; type = "passive"; };
+				gpu_slow1: gpu-slow { temperature = <80000>; hysteresis = <2000>; type = "passive"; };
 			};
 			cooling-maps {
-				map0 { trip = <&gpu_slow1>; cooling-device = <&gpu THERMAL_NO_LIMIT 2>; }; /* down to 200 MHz, not 27: the CPU keeps the 70 C */
+				map0 { trip = <&gpu_slow1>; cooling-device = <&gpu THERMAL_NO_LIMIT 2>; }; /* down to 200 MHz, not 27: the CPU has its own limits */
 			};
 		};
 		gpu-bottom-thermal {
 			trips {
-				gpu_slow2: gpu-slow { temperature = <70000>; hysteresis = <2000>; type = "passive"; };
+				gpu_slow2: gpu-slow { temperature = <80000>; hysteresis = <2000>; type = "passive"; };
 			};
 			cooling-maps {
-				map0 { trip = <&gpu_slow2>; cooling-device = <&gpu THERMAL_NO_LIMIT 2>; }; /* down to 200 MHz, not 27: the CPU keeps the 70 C */
+				map0 { trip = <&gpu_slow2>; cooling-device = <&gpu THERMAL_NO_LIMIT 2>; }; /* down to 200 MHz, not 27: the CPU has its own limits */
 			};
 		};
 	};
