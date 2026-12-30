@@ -73,7 +73,7 @@ Everything under "Works" ran on a real Nexus 5. We have three.
 ### Does not work
 
 - **Slimport video output:** we had no adapter to test it with, so it stays out of this release
-- **Widevine:** not included, so do not expect protected video from streaming services to play
+- **Widevine:** a closed Google binary that we have no licence to redistribute, so it is not included. Do not expect protected video from streaming services to play
 
 ### Not tested
 
