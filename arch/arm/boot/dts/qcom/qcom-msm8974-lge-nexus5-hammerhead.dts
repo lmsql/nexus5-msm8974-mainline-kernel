@@ -785,8 +785,9 @@
 		};
 
 		pm8941_l17: l17 {
-			regulator-min-microvolt = <2850000>;
-			regulator-max-microvolt = <2850000>;
+			/* the light and proximity sensor and the motion chip, 3.00 V as stock */
+			regulator-min-microvolt = <3000000>;
+			regulator-max-microvolt = <3000000>;
 			regulator-allow-set-load;
 		};
 
