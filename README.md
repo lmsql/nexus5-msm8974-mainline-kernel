@@ -155,10 +155,11 @@ Good to know:
 - You can format data in TWRP later too. The next start then takes 3 to 4 minutes again.
 - The zip can be installed again over itself without formatting. Your data stays.
 - VLC: the very first video takes over 3 minutes to start and looks like a hang. VLC is building its list of fonts.
-- No Google apps are included, and we have not tested any.
+- Google apps are not included.
+- VoLTE from acroreiser's ROM does not work with our zip.
 - Android's security patch level is December 2026. The vendor level in Settings (April 2025) is a fixed value of ours, not a patch date: the firmware of the chips is as old as the stock ROM.
 - To go back, install the LineageOS zip again and format data.
-- A factory reset from the Android settings is not tested. Use the steps above instead.
+- For a factory reset, use the recovery (Format Data).
 
 What stays in it for finding faults:
 
