@@ -129,6 +129,8 @@ Not included. The drivers ask for these files:
 
 ## Installing the zip
 
+**This zip is only for acroreiser's LineageOS 24.0, build of 21 December 2026 (`lineage-24.0-20261221-UNOFFICIAL-hammerhead-signed.zip`). Do not flash it on any other ROM, on LineageOS 23.2 or on a newer or older build.**
+
 The zip replaces the kernel and the `vendor` part of LineageOS 24.0. **It erases everything on the phone.**
 
 - **You have to wipe the data, also if acroreiser's LineageOS 24.0 is already on the phone.** That ROM keeps your data unencrypted and ours needs it encrypted. If you keep the old data, the phone restarts forever.
